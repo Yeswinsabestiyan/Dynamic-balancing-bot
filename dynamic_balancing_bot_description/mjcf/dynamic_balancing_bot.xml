@@ -1,0 +1,225 @@
+<mujoco model="dynamic_balancing_bot">
+  <!--
+    MuJoCo model for two-wheeled, two-legged balancing robot.
+    Generated from validated URDF (Phase 1-2).
+    All physical properties preserved from Fusion 360 export.
+    Simulation assumptions clearly marked with [ASSUMPTION].
+  -->
+
+  <compiler angle="radian" meshdir="../meshes" discardvisual="false" />
+
+  <option
+    timestep="0.001"
+    gravity="0 0 -9.81"
+    iterations="50"
+    solver="Newton"
+    ls_iterations="20"
+    noslip_iterations="10"
+    tolerance="1e-10"
+    cone="pyramidal"
+    integrator="RK4"
+  />
+
+  <size nstack="300000" nconmax="1000" njmax="2000" />
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="1" rgba="0.7 0.7 0.7 1" />
+    </default>
+    <default class="collision">
+      <geom type="box" contype="1" conaffinity="1" group="0" rgba="0.5 0.5 0.9 0.5"
+            solref="0.01 1.0" solimp="0.9 0.95 0.001" friction="0.8 0.005 0.0001" />
+    </default>
+    <default class="wheel_collision">
+      <geom type="cylinder" contype="1" conaffinity="1" group="0" rgba="0.2 0.2 0.2 0.5"
+            solref="0.005 1.0" solimp="0.9 0.95 0.001" friction="0.8 0.005 0.0001" />
+    </default>
+    <default class="limb_collision">
+      <geom type="capsule" contype="1" conaffinity="1" group="0" rgba="0.5 0.5 0.9 0.5"
+            solref="0.01 1.0" solimp="0.9 0.95 0.001" friction="0.8 0.005 0.0001" />
+    </default>
+    <joint damping="0.1" frictionloss="0.0" armature="0.001" />
+    <motor ctrlrange="-10 10" gear="1" />
+  </default>
+
+  <asset>
+    <!-- Visual meshes (STL, scaled 0.001 = mm to m) -->
+    <mesh name="base_link_mesh" file="base_link.stl" scale="0.001 0.001 0.001" />
+    <mesh name="thigh_R_mesh" file="thigh_R.stl" scale="0.001 0.001 0.001" />
+    <mesh name="thigh_L_mesh" file="thigh_L.stl" scale="0.001 0.001 0.001" />
+    <mesh name="shin_R_mesh" file="shin_R.stl" scale="0.001 0.001 0.001" />
+    <mesh name="shin_L_mesh" file="shin_L.stl" scale="0.001 0.001 0.001" />
+    <mesh name="wheel_R_mesh" file="wheel_R.stl" scale="0.001 0.001 0.001" />
+    <mesh name="wheel_L_mesh" file="wheel_L.stl" scale="0.001 0.001 0.001" />
+  </asset>
+
+  <worldbody>
+    <light directional="true" diffuse="0.8 0.8 0.8" specular="0.2 0.2 0.2" pos="0 0 2" dir="0 0 -1" />
+    <geom name="ground" type="plane" size="5 5 0.1" pos="0 0 0" rgba="0.3 0.3 0.3 1"
+          friction="0.8 0.005 0.0001" solref="0.01 1.0" solimp="0.9 0.95 0.001" />
+
+    <!-- base_link raised so wheel centers at z=0.035 (wheel radius) -->
+    <!-- wheel_R center at z=-0.1482 when base at z=0, so base needs z=0.1482+0.035=0.1832 -->
+    <body name="base_link" pos="0 0 0.1832">
+      <!-- Inertial properties from URDF (Fusion 360 export) -->
+      <inertial pos="0 0 0.025" mass="0.6" diaginertia="4.45e-4 1.105e-3 1.30e-3" />
+
+      <!-- Visual: original STL mesh -->
+      <geom class="visual" name="base_link_visual" mesh="base_link_mesh" />
+
+      <!-- Collision: simplified box proxy (140x80x50 mm) centered at COM -->
+      <geom class="collision" name="base_link_collision" type="box" size="0.07 0.04 0.025" pos="0 0 0.025" />
+
+      <!-- IMU site at base_link COM -->
+      <site name="imu_site" pos="0 0 0.025" size="0.01" rgba="1 0 0 1" />
+
+      <!-- ==================== RIGHT LEG ==================== -->
+      <!-- Right thigh: body frame at hip joint (URDF hip_R origin) -->
+      <body name="thigh_R" pos="0 0.044 0.025">
+        <joint name="hip_R" type="hinge" axis="0 1 0" pos="0 0 0"
+               range="-0.9 0.9" limited="true" />
+        <inertial pos="-0.015562 0.002643 -0.026954" mass="0.04044"
+                  fullinertia="3.8831e-5 5.1784e-5 1.4199e-5 -1.6632e-6 -2.1332e-5 -2.8807e-6" />
+        <!-- Visual mesh: URDF visual origin (0, -0.044, -0.025) in thigh_R frame -->
+        <geom class="visual" name="thigh_R_visual" mesh="thigh_R_mesh" pos="0 -0.044 -0.025" />
+        <!-- Collision capsule from hip to knee -->
+        <geom class="limb_collision" name="thigh_R_collision" type="capsule"
+              fromto="0 0 0 -0.05 0.006 -0.086603" size="0.015" />
+
+        <!-- Right shin: body frame at knee joint (URDF knee_R origin in thigh_R frame) -->
+        <body name="shin_R" pos="-0.05 0.006 -0.086603">
+          <joint name="knee_R" type="hinge" axis="0 1 0" pos="0 0 0"
+                 range="-0.9 0.9" limited="true" />
+          <inertial pos="0.015562 0.002643 -0.026954" mass="0.04044"
+                    fullinertia="3.8831e-5 5.1784e-5 1.4199e-5 1.6632e-6 2.1332e-5 -2.8807e-6" />
+          <!-- Visual mesh: URDF visual origin (0.05, -0.05, 0.061603) in shin_R frame -->
+          <geom class="visual" name="shin_R_visual" mesh="shin_R_mesh" pos="0.05 -0.05 0.061603" />
+          <!-- Collision capsule from knee to wheel -->
+          <geom class="limb_collision" name="shin_R_collision" type="capsule"
+                fromto="0 0 0 0.05 0.013 -0.086603" size="0.012" />
+
+          <!-- Right wheel: body frame at wheel joint (URDF wheel_joint_R origin in shin_R frame) -->
+          <body name="wheel_R" pos="0.05 0.013 -0.086603">
+            <joint name="wheel_joint_R" type="hinge" axis="0 1 0" pos="0 0 0"
+                   limited="false" />
+            <inertial pos="0 0 0" mass="0.07471" diaginertia="2.8061e-5 5.1141e-5 2.8061e-5" />
+            <!-- Visual mesh: URDF visual origin (0, -0.063, 0.148205) in wheel_R frame -->
+            <geom class="visual" name="wheel_R_visual" mesh="wheel_R_mesh" pos="0 -0.063 0.148205" />
+            <!-- Wheel collision: cylinder at wheel center, axis along Y (rotate Z->X: euler 90deg around X) -->
+            <geom class="wheel_collision" name="wheel_R_collision" type="cylinder"
+                  size="0.035 0.01" pos="0 0 0" euler="1.5708 0 0" />
+            <!-- Wheel contact site at bottom of wheel (radius 0.035 below center) -->
+            <site name="wheel_R_contact" pos="0 -0.063 0.113205" size="0.01" rgba="0 1 0 1" />
+          </body>
+        </body>
+      </body>
+
+      <!-- ==================== LEFT LEG ==================== -->
+      <!-- Left thigh: body frame at hip joint (URDF hip_L origin) -->
+      <body name="thigh_L" pos="0 -0.044 0.025">
+        <joint name="hip_L" type="hinge" axis="0 1 0" pos="0 0 0"
+               range="-0.9 0.9" limited="true" />
+        <inertial pos="-0.015562 -0.002643 -0.026954" mass="0.04044"
+                  fullinertia="3.8831e-5 5.1784e-5 1.4199e-5 1.6632e-6 -2.1332e-5 2.8807e-6" />
+        <!-- Visual mesh: URDF visual origin (0, 0.044, -0.025) in thigh_L frame -->
+        <geom class="visual" name="thigh_L_visual" mesh="thigh_L_mesh" pos="0 0.044 -0.025" />
+        <!-- Collision capsule from hip to knee -->
+        <geom class="limb_collision" name="thigh_L_collision" type="capsule"
+              fromto="0 0 0 -0.05 -0.006 -0.086603" size="0.015" />
+
+        <!-- Left shin: body frame at knee joint (URDF knee_L origin in thigh_L frame) -->
+        <body name="shin_L" pos="-0.05 -0.006 -0.086603">
+          <joint name="knee_L" type="hinge" axis="0 1 0" pos="0 0 0"
+                 range="-0.9 0.9" limited="true" />
+          <inertial pos="0.015562 -0.002643 -0.026954" mass="0.04044"
+                    fullinertia="3.8831e-5 5.1784e-5 1.4199e-5 -1.6632e-6 2.1332e-5 2.8807e-6" />
+          <!-- Visual mesh: URDF visual origin (0.05, 0.05, 0.061603) in shin_L frame -->
+          <geom class="visual" name="shin_L_visual" mesh="shin_L_mesh" pos="0.05 0.05 0.061603" />
+          <!-- Collision capsule from knee to wheel -->
+          <geom class="limb_collision" name="shin_L_collision" type="capsule"
+                fromto="0 0 0 0.05 -0.013 -0.086603" size="0.012" />
+
+          <!-- Left wheel: body frame at wheel joint (URDF wheel_joint_L origin in shin_L frame) -->
+          <body name="wheel_L" pos="0.05 -0.013 -0.086603">
+            <joint name="wheel_joint_L" type="hinge" axis="0 1 0" pos="0 0 0"
+                   limited="false" />
+            <inertial pos="0 0 0" mass="0.07471" diaginertia="2.8061e-5 5.1141e-5 2.8061e-5" />
+            <!-- Visual mesh: URDF visual origin (0, 0.063, 0.148205) in wheel_L frame -->
+            <geom class="visual" name="wheel_L_visual" mesh="wheel_L_mesh" pos="0 0.063 0.148205" />
+            <!-- Wheel collision: cylinder at wheel center, axis along Y (rotate Z->X: euler 90deg around X) -->
+            <geom class="wheel_collision" name="wheel_L_collision" type="cylinder"
+                  size="0.035 0.01" pos="0 0 0" euler="1.5708 0 0" />
+            <!-- Wheel contact site at bottom of wheel -->
+            <site name="wheel_L_contact" pos="0 0.063 0.113205" size="0.01" rgba="0 1 0 1" />
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <!-- Torque-controlled actuators for all 6 DOF -->
+    <!-- [ASSUMPTION] Torque limits are provisional simulation values, not real motor specs -->
+    <motor name="hip_R_torque" joint="hip_R" gear="1" ctrlrange="-10 10" />
+    <motor name="knee_R_torque" joint="knee_R" gear="1" ctrlrange="-10 10" />
+    <motor name="wheel_R_torque" joint="wheel_joint_R" gear="1" ctrlrange="-10 10" />
+    <motor name="hip_L_torque" joint="hip_L" gear="1" ctrlrange="-10 10" />
+    <motor name="knee_L_torque" joint="knee_L" gear="1" ctrlrange="-10 10" />
+    <motor name="wheel_L_torque" joint="wheel_joint_L" gear="1" ctrlrange="-10 10" />
+  </actuator>
+
+  <sensor>
+    <!-- IMU at base_link COM -->
+    <accelerometer name="imu_acc" site="imu_site" />
+    <gyro name="imu_gyro" site="imu_site" />
+
+    <!-- Joint position sensors -->
+    <jointpos name="hip_R_pos" joint="hip_R" />
+    <jointpos name="knee_R_pos" joint="knee_R" />
+    <jointpos name="wheel_R_pos" joint="wheel_joint_R" />
+    <jointpos name="hip_L_pos" joint="hip_L" />
+    <jointpos name="knee_L_pos" joint="knee_L" />
+    <jointpos name="wheel_L_pos" joint="wheel_joint_L" />
+
+    <!-- Joint velocity sensors -->
+    <jointvel name="hip_R_vel" joint="hip_R" />
+    <jointvel name="knee_R_vel" joint="knee_R" />
+    <jointvel name="wheel_R_vel" joint="wheel_joint_R" />
+    <jointvel name="hip_L_vel" joint="hip_L" />
+    <jointvel name="knee_L_vel" joint="knee_L" />
+    <jointvel name="wheel_L_vel" joint="wheel_joint_L" />
+
+    <!-- Wheel contact sensors -->
+    <touch name="wheel_R_touch" site="wheel_R_contact" />
+    <touch name="wheel_L_touch" site="wheel_L_contact" />
+
+    <!-- Base link velocity (for state estimation) -->
+    <velocimeter name="base_vel" site="imu_site" />
+  </sensor>
+
+  <contact>
+    <!-- Self-collision exclusions for adjacent links -->
+    <exclude body1="base_link" body2="thigh_R" />
+    <exclude body1="base_link" body2="thigh_L" />
+    <exclude body1="base_link" body2="shin_R" />
+    <exclude body1="base_link" body2="shin_L" />
+    <exclude body1="thigh_R" body2="shin_R" />
+    <exclude body1="thigh_L" body2="shin_L" />
+    <exclude body1="shin_R" body2="wheel_R" />
+    <exclude body1="shin_L" body2="wheel_L" />
+    <exclude body1="thigh_R" body2="wheel_R" />
+    <exclude body1="thigh_L" body2="wheel_L" />
+    <!-- Cross-leg exclusions to prevent false contacts -->
+    <exclude body1="thigh_R" body2="thigh_L" />
+    <exclude body1="shin_R" body2="shin_L" />
+    <exclude body1="wheel_R" body2="wheel_L" />
+  </contact>
+
+  <equality>
+    <!-- No closed loops or constraints needed -->
+  </equality>
+
+  <tendon>
+    <!-- No tendons in this model -->
+  </tendon>
+</mujoco>
