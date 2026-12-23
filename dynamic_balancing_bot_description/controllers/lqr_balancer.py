@@ -54,12 +54,18 @@ class LQRBalancer:
         assert model.jnt_type[free_jid] == mujoco.mjtJoint.mjJNT_FREE, "base_link must have a freejoint"
         self.free_qpos_adr = int(model.jnt_qposadr[free_jid])
 
-        # Named leg joint and actuator lookups
+        # Named leg joint, sensor, and actuator lookups
         self.leg_channels = [
             self._build_leg_channel(self.cfg.hip_r_joint_name, self.cfg.hip_r_actuator_name, self.cfg.leg_ff_hip_nm),
             self._build_leg_channel(self.cfg.knee_r_joint_name, self.cfg.knee_r_actuator_name, self.cfg.leg_ff_knee_nm),
             self._build_leg_channel(self.cfg.hip_l_joint_name, self.cfg.hip_l_actuator_name, self.cfg.leg_ff_hip_nm),
             self._build_leg_channel(self.cfg.knee_l_joint_name, self.cfg.knee_l_actuator_name, self.cfg.leg_ff_knee_nm),
+        ]
+        self.leg_sensor_channels = [
+            self._build_leg_sensor_channel(self.cfg.hip_r_joint_name, self.cfg.hip_r_actuator_name, self.cfg.leg_ff_hip_nm),
+            self._build_leg_sensor_channel(self.cfg.knee_r_joint_name, self.cfg.knee_r_actuator_name, self.cfg.leg_ff_knee_nm),
+            self._build_leg_sensor_channel(self.cfg.hip_l_joint_name, self.cfg.hip_l_actuator_name, self.cfg.leg_ff_hip_nm),
+            self._build_leg_sensor_channel(self.cfg.knee_l_joint_name, self.cfg.knee_l_actuator_name, self.cfg.leg_ff_knee_nm),
         ]
 
         # Named wheel actuator lookups
@@ -82,6 +88,14 @@ class LQRBalancer:
         qadr = int(self.model.jnt_qposadr[jid])
         vadr = int(self.model.jnt_dofadr[jid])
         return (aid, qadr, vadr, ff_nm)
+
+    def _build_leg_sensor_channel(self, joint_name: str, act_name: str, ff_nm: float) -> tuple[int, int, int, float]:
+        aid = self._require_id(mujoco.mjtObj.mjOBJ_ACTUATOR, act_name)
+        pos_sid = self._require_id(mujoco.mjtObj.mjOBJ_SENSOR, f"{joint_name}_pos")
+        vel_sid = self._require_id(mujoco.mjtObj.mjOBJ_SENSOR, f"{joint_name}_vel")
+        q_sadr = int(self.model.sensor_adr[pos_sid])
+        v_sadr = int(self.model.sensor_adr[vel_sid])
+        return (aid, q_sadr, v_sadr, ff_nm)
 
     @staticmethod
     def quat_to_pitch_y(quat: np.ndarray) -> float:
@@ -183,13 +197,13 @@ class LQRBalancer:
         data.ctrl[self.wr_act_id] = tau_w_cmd
         data.ctrl[self.wl_act_id] = tau_w_cmd
 
-        # Leg PD+FF (uses actual joint positions/velocities from data)
+        # Leg PD+FF (strictly from simulated joint-position and joint-velocity sensors)
         max_leg_raw = 0.0
         max_leg_cmd = 0.0
         leg_sat = False
-        for aid, qadr, vadr, ff_nm in self.leg_channels:
-            q_leg = float(data.qpos[qadr])
-            v_leg = float(data.qvel[vadr])
+        for aid, q_sadr, v_sadr, ff_nm in self.leg_sensor_channels:
+            q_leg = float(data.sensordata[q_sadr])
+            v_leg = float(data.sensordata[v_sadr])
             tau_l_raw = -self.cfg.leg_kp * q_leg - self.cfg.leg_kd * v_leg + ff_nm
             tau_l_cmd = float(np.clip(tau_l_raw, -self.cfg.leg_torque_limit_nm, self.cfg.leg_torque_limit_nm))
             data.ctrl[aid] = tau_l_cmd

@@ -35,6 +35,7 @@ def init_robot(
     cfg: LQRConfig,
     free_qpos_adr: int,
     pitch_err_deg: float = 0.0,
+    static_support: bool = False,
 ) -> None:
     """Initialize robot upright at theta_eq + pitch_err_deg with wheels on ground."""
     mujoco.mj_resetData(model, data)
@@ -45,6 +46,14 @@ def init_robot(
         np.cos(th0 / 2.0), 0.0, np.sin(th0 / 2.0), 0.0
     ]
     mujoco.mj_forward(model, data)
+    if static_support:
+        data.qvel[:] = 0.0
+        data.qacc[:] = 0.0
+        mujoco.mj_rnePostConstraint(model, data)
+        mujoco.mj_sensorAcc(model, data)
+    mujoco.mj_kinematics(model, data)
+    mujoco.mj_comPos(model, data)
+    mujoco.mj_comVel(model, data)
     mujoco.mj_sensorPos(model, data)
     mujoco.mj_sensorVel(model, data)
 
@@ -55,6 +64,7 @@ def run_closed_loop_estimated(
     gyro_bias_rps: float = 0.0,
     disturbance_time_s: float = None,
     disturbance_torque_nm: float = 0.0,
+    static_support: bool | None = None,
 ) -> dict:
     """Run closed-loop LQR using ONLY StateEstimator outputs for control.
 
@@ -77,7 +87,9 @@ def run_closed_loop_estimated(
     ctrl = LQRBalancer(model, config=cfg)
     est = StateEstimator(model, config=cfg, gyro_bias_override_rps=gyro_bias_rps)
 
-    init_robot(model, data, cfg, ctrl.free_qpos_adr, init_deg)
+    if static_support is None:
+        static_support = abs(init_deg) >= 10.0
+    init_robot(model, data, cfg, ctrl.free_qpos_adr, init_deg, static_support=static_support)
     est.reset(data)
 
     steps = int(round(duration_s / model.opt.timestep))
@@ -104,6 +116,9 @@ def run_closed_loop_estimated(
         disturbance_step = int(round(disturbance_time_s / dt))
 
     for i in range(steps):
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_comPos(model, data)
+        mujoco.mj_comVel(model, data)
         mujoco.mj_sensorPos(model, data)
         mujoco.mj_sensorVel(model, data)
 
@@ -184,6 +199,9 @@ def run_ground_truth_baseline(
     upright = True
 
     for i in range(steps):
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_comPos(model, data)
+        mujoco.mj_comVel(model, data)
         mujoco.mj_sensorPos(model, data)
         mujoco.mj_sensorVel(model, data)
 
@@ -365,6 +383,55 @@ def test_numerical_stability() -> None:
     print("   PASS")
 
 
+def test_plus10deg_startup_phases() -> None:
+    """Test +10 deg startup: (1) free-fall unobservability, (2) static-supported recovery."""
+    print("8. Testing +10 deg startup (free-fall unobservability vs static-supported recovery)...")
+
+    model = mujoco.MjModel.from_xml_path(str(MODEL_PATH))
+    data = mujoco.MjData(model)
+    cfg = LQRConfig()
+    ctrl = LQRBalancer(model, config=cfg)
+    est = StateEstimator(model, config=cfg)
+
+    # Part A: Pre-contact free-fall spawn (static_support=False, fresh 5-call sensor refresh)
+    init_robot(model, data, cfg, ctrl.free_qpos_adr, 10.0, static_support=False)
+    acc_ff = data.sensordata[model.sensor_adr[est.imu_acc_id] : model.sensor_adr[est.imu_acc_id] + 3].copy()
+    acc_ff_norm = float(np.linalg.norm(acc_ff))
+    assert acc_ff_norm < 1.0, f"Expected free-fall |imu_acc| < 1.0 at t=0, got {acc_ff_norm:.3f}"
+    ff_res = run_closed_loop_estimated(10.0, 5.0, static_support=False)
+    print(f"   Free-fall +10 deg (|acc0|={acc_ff_norm:.2f} m/s^2, unobservable): upright={ff_res['upright']}, final_gt_err={ff_res['final_gt_pitch_err_deg']:+.3f} deg")
+
+    # Part B: Static-supported release at +10 deg with full 5-call sensor refresh
+    init_robot(model, data, cfg, ctrl.free_qpos_adr, 10.0, static_support=True)
+    acc_sup = data.sensordata[model.sensor_adr[est.imu_acc_id] : model.sensor_adr[est.imu_acc_id] + 3].copy()
+    acc_sup_norm = float(np.linalg.norm(acc_sup))
+    assert abs(acc_sup_norm - 9.81) < 0.2, f"Expected static |imu_acc| ~ 9.81, got {acc_sup_norm:.3f}"
+    est.reset(data)
+
+    sat_early = 0
+    sat_late = 0
+    for i in range(5000):
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_comPos(model, data)
+        mujoco.mj_comVel(model, data)
+        mujoco.mj_sensorPos(model, data)
+        mujoco.mj_sensorVel(model, data)
+        s_est = est.update(data)
+        tel = ctrl.apply_control_from_estimate(data, s_est)
+        if tel.wheel_saturated:
+            if i < 2000:
+                sat_early += 1
+            else:
+                sat_late += 1
+        mujoco.mj_step(model, data)
+
+    s_gt, _ = ctrl.extract_state(data)
+    assert abs(np.rad2deg(s_gt[2])) < 0.5, f"Supported +10 deg did not recover upright: {np.rad2deg(s_gt[2]):.3f} deg"
+    assert sat_late == 0, f"Unexpected late saturation after recovery: {sat_late} steps"
+    print(f"   Supported +10 deg (|acc0|={acc_sup_norm:.2f} m/s^2): early_sat={sat_early}/2000, late_sat={sat_late}/3000, final_gt_err={np.rad2deg(s_gt[2]):+.3f} deg")
+    print("   PASS")
+
+
 def main() -> int:
     print("=== Phase 6: Full State Estimator + LQR Integration Tests ===\n")
 
@@ -375,6 +442,7 @@ def main() -> int:
     test_actuator_saturation()
     test_regression_vs_ground_truth()
     test_numerical_stability()
+    test_plus10deg_startup_phases()
 
     print("\n=== VERDICT: PASS ===")
     return 0

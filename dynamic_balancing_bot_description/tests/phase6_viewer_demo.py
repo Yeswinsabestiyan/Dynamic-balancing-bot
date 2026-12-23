@@ -48,6 +48,11 @@ def run_viewer_demo(duration_s: float = 30.0, init_deg: float = 5.0, gyro_bias_r
         np.cos(th0 / 2.0), 0.0, np.sin(th0 / 2.0), 0.0
     ]
     mujoco.mj_forward(model, data)
+    mujoco.mj_kinematics(model, data)
+    mujoco.mj_comPos(model, data)
+    mujoco.mj_comVel(model, data)
+    mujoco.mj_sensorPos(model, data)
+    mujoco.mj_sensorVel(model, data)
     est.reset(data)
 
     steps = int(round(duration_s / model.opt.timestep))
@@ -84,6 +89,9 @@ def run_viewer_demo(duration_s: float = 30.0, init_deg: float = 5.0, gyro_bias_r
             # Phase 6 control loop:
             # 1. Sensor data available in data
             # 2. StateEstimator processes sensors -> EstimatedState
+            mujoco.mj_kinematics(model, data)
+            mujoco.mj_comPos(model, data)
+            mujoco.mj_comVel(model, data)
             mujoco.mj_sensorPos(model, data)
             mujoco.mj_sensorVel(model, data)
             est_state = est.update(data)

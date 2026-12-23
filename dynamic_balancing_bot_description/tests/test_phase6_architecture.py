@@ -37,18 +37,34 @@ def test_no_ground_truth_leakage() -> None:
     # Get source code of apply_control_from_estimate
     source = inspect.getsource(ctrl.apply_control_from_estimate)
 
-    # Check that extract_state is NOT called in the new method
-    assert "extract_state" not in source, "apply_control_from_estimate calls extract_state (ground truth leak!)"
+    # Check that ground-truth state accessors are NOT called in the operational method
+    for forbidden in ("extract_state", "data.qpos", "data.qvel", "data.xpos", "data.xvel", "mj_objectVelocity"):
+        assert forbidden not in source, f"apply_control_from_estimate uses {forbidden} (ground truth leak!)"
 
-    # Check that it uses est.x_m, est.x_dot_mps, est.pitch_err_rad, est.pitch_rate_rps
+    # Check that it uses simulated sensor data for leg PD and est for LQR
+    assert "data.sensordata" in source, "apply_control_from_estimate doesn't read data.sensordata for leg PD"
     assert "est.x_m" in source, "Doesn't use est.x_m"
     assert "est.x_dot_mps" in source, "Doesn't use est.x_dot_mps"
     assert "est.pitch_err_rad" in source, "Doesn't use est.pitch_err_rad"
     assert "est.pitch_rate_rps" in source, "Doesn't use est.pitch_rate_rps"
 
-    # Check it builds state vector from est
-    assert "np.array" in source or "np.asarray" in source, "Doesn't build state vector"
-    assert "est.pitch_err_rad" in source, "Pitch error not from estimate"
+    # Runtime proof: corrupt qpos/qvel while keeping sensordata fixed -> ctrl output must be identical
+    mujoco.mj_forward(model, data)
+    mujoco.mj_kinematics(model, data)
+    mujoco.mj_comPos(model, data)
+    mujoco.mj_comVel(model, data)
+    mujoco.mj_sensorPos(model, data)
+    mujoco.mj_sensorVel(model, data)
+    est.reset(data)
+    est_state = est.update(data)
+    ctrl.apply_control_from_estimate(data, est_state)
+    ctrl_ref = data.ctrl.copy()
+
+    data.qpos[:] = 0.99
+    data.qvel[:] = -12.3
+    data.xpos[:] = 4.56
+    ctrl.apply_control_from_estimate(data, est_state)
+    assert np.allclose(data.ctrl, ctrl_ref), "Control output changed when qpos/qvel/xpos were corrupted!"
 
     print("   PASS: No ground truth leakage detected")
 
@@ -144,6 +160,9 @@ def test_phase5_estimator_preserved() -> None:
         np.cos(th0 / 2.0), 0.0, np.sin(th0 / 2.0), 0.0
     ]
     mujoco.mj_forward(model, data)
+    mujoco.mj_kinematics(model, data)
+    mujoco.mj_comPos(model, data)
+    mujoco.mj_comVel(model, data)
     mujoco.mj_sensorPos(model, data)
     mujoco.mj_sensorVel(model, data)
 
@@ -256,6 +275,52 @@ def test_config_consistency() -> None:
     print("   PASS: Config consistent")
 
 
+def test_sensor_refresh_order() -> None:
+    """Verify mj_sensorPos/mj_sensorVel refresh sensordata to latest post-step state."""
+    print("8. Verifying MuJoCo sensor refresh order (no stale 1-step lag)...")
+
+    model = mujoco.MjModel.from_xml_path(str(PKG_ROOT / "mjcf" / "dynamic_balancing_bot.xml"))
+    data = mujoco.MjData(model)
+    cfg = LQRConfig()
+    ctrl = LQRBalancer(model, config=cfg)
+
+    th0 = cfg.theta_eq_rad + np.deg2rad(5.0)
+    data.qpos[ctrl.free_qpos_adr] = cfg.base_to_wheel_z_m * np.sin(th0)
+    data.qpos[ctrl.free_qpos_adr + 2] = cfg.wheel_radius_m + cfg.base_to_wheel_z_m * np.cos(th0)
+    data.qpos[ctrl.free_qpos_adr + 3 : ctrl.free_qpos_adr + 7] = [
+        np.cos(th0 / 2.0), 0.0, np.sin(th0 / 2.0), 0.0
+    ]
+    mujoco.mj_forward(model, data)
+
+    gyro_adr = model.sensor_adr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, "imu_gyro")]
+    wr_vel_adr = model.sensor_adr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, "wheel_R_vel")]
+    wr_jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "wheel_joint_R")
+    wr_dof = int(model.jnt_dofadr[wr_jid])
+
+    # Step 20 ms with torque to build non-zero velocities
+    data.ctrl[ctrl.wr_act_id] = 0.2
+    data.ctrl[ctrl.wl_act_id] = 0.2
+    for _ in range(20):
+        mujoco.mj_step(model, data)
+
+    # Immediately after mj_step, sensordata lags qvel unless mj_sensorVel is called
+    stale_wr_vel = float(data.sensordata[wr_vel_adr])
+    true_wr_vel = float(data.qvel[wr_dof])
+    assert abs(stale_wr_vel - true_wr_vel) > 1e-4, "Expected mj_step sensordata to lag qvel before refresh"
+
+    mujoco.mj_kinematics(model, data)
+    mujoco.mj_comPos(model, data)
+    mujoco.mj_comVel(model, data)
+    mujoco.mj_sensorPos(model, data)
+    mujoco.mj_sensorVel(model, data)
+    fresh_wr_vel = float(data.sensordata[wr_vel_adr])
+    fresh_gyro_y = float(data.sensordata[gyro_adr + 1])
+    assert abs(fresh_wr_vel - true_wr_vel) < 1e-12, "mj_sensorVel did not refresh wheel_R_vel"
+    assert abs(fresh_gyro_y - float(data.qvel[4])) < 1e-12, "mj_sensorVel did not refresh imu_gyro"
+
+    print("   PASS: Sensor refresh order verified")
+
+
 def main() -> int:
     print("=== Phase 6: Architecture & Regression Tests ===\n")
 
@@ -266,6 +331,7 @@ def main() -> int:
     test_decoupled_modules()
     test_closed_loop_integration()
     test_config_consistency()
+    test_sensor_refresh_order()
 
     print("\n=== VERDICT: PASS ===")
     return 0
