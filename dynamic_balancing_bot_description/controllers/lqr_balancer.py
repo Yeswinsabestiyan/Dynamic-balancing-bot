@@ -1,10 +1,16 @@
-"""Phase 4 LQR balancing and leg-holding controller using named MuJoCo lookups."""
+"""Phase 4 LQR balancing and leg-holding controller using named MuJoCo lookups.
+
+Phase 6: Added support for estimated state input (from StateEstimator)
+while preserving ground-truth extract_state for comparison/validation.
+"""
 
 from dataclasses import dataclass
+from typing import Optional
 import numpy as np
 import mujoco
 
 from config.lqr_config import LQRConfig
+from estimators.state_estimator import EstimatedState
 
 
 @dataclass
@@ -132,6 +138,75 @@ class LQRBalancer:
             pitch_rad=pitch,
             pitch_err_rad=float(s[2]),
             pitch_rate_rps=float(s[3]),
+            wheel_tau_raw_nm=tau_w_raw,
+            wheel_tau_cmd_nm=tau_w_cmd,
+            max_leg_tau_raw_nm=max_leg_raw,
+            max_leg_tau_cmd_nm=max_leg_cmd,
+            wheel_saturated=wheel_sat,
+            leg_saturated=leg_sat,
+        )
+
+    def apply_control_from_estimate(
+        self,
+        data: mujoco.MjData,
+        est: EstimatedState,
+        *,
+        pitch_override: Optional[float] = None,
+    ) -> ControlTelemetry:
+        """Compute LQR wheel torques and PD+FF leg-hold torques from ESTIMATED state.
+
+        This is the Phase 6 integration point: controller uses ONLY estimated states
+        (from IMU + wheel encoders via StateEstimator), not ground truth.
+
+        Args:
+            data: MuJoCo data for writing ctrl outputs and leg joint PD+FF
+            est: EstimatedState from StateEstimator.update()
+            pitch_override: Optional raw pitch for telemetry (uses est.pitch_err_rad + theta_eq if None)
+
+        Returns:
+            ControlTelemetry with estimated state values and actuator commands.
+        """
+        # Build LQR state vector from estimated state
+        # Note: LQR state is [x, x_dot, pitch - theta_eq, pitch_rate]
+        # EstimatedState has pitch_err_rad = pitch - theta_eq already
+        s = np.array(
+            [est.x_m, est.x_dot_mps, est.pitch_err_rad, est.pitch_rate_rps],
+            dtype=float,
+        )
+
+        # Compute wheel torque from LQR gain
+        tau_total = float(-np.dot(self.K, s))
+        tau_w_raw = 0.5 * tau_total
+        tau_w_cmd = float(np.clip(tau_w_raw, -self.cfg.wheel_torque_limit_nm, self.cfg.wheel_torque_limit_nm))
+        wheel_sat = abs(tau_w_raw) > self.cfg.wheel_torque_limit_nm
+
+        data.ctrl[self.wr_act_id] = tau_w_cmd
+        data.ctrl[self.wl_act_id] = tau_w_cmd
+
+        # Leg PD+FF (uses actual joint positions/velocities from data)
+        max_leg_raw = 0.0
+        max_leg_cmd = 0.0
+        leg_sat = False
+        for aid, qadr, vadr, ff_nm in self.leg_channels:
+            q_leg = float(data.qpos[qadr])
+            v_leg = float(data.qvel[vadr])
+            tau_l_raw = -self.cfg.leg_kp * q_leg - self.cfg.leg_kd * v_leg + ff_nm
+            tau_l_cmd = float(np.clip(tau_l_raw, -self.cfg.leg_torque_limit_nm, self.cfg.leg_torque_limit_nm))
+            data.ctrl[aid] = tau_l_cmd
+            if abs(tau_l_raw) > self.cfg.leg_torque_limit_nm:
+                leg_sat = True
+            max_leg_raw = max(max_leg_raw, abs(tau_l_raw))
+            max_leg_cmd = max(max_leg_cmd, abs(tau_l_cmd))
+
+        # Telemetry: use estimated state, raw pitch for display
+        pitch_raw = pitch_override if pitch_override is not None else est.pitch_err_rad + self.cfg.theta_eq_rad
+
+        return ControlTelemetry(
+            x_m=est.x_m,
+            x_dot_mps=est.x_dot_mps,
+            pitch_rad=pitch_raw,
+            pitch_err_rad=est.pitch_err_rad,
+            pitch_rate_rps=est.pitch_rate_rps,
             wheel_tau_raw_nm=tau_w_raw,
             wheel_tau_cmd_nm=tau_w_cmd,
             max_leg_tau_raw_nm=max_leg_raw,
