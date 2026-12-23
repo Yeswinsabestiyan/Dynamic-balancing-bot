@@ -1,0 +1,81 @@
+<?xml version="1.0"?>
+<robot name="dynamic_balancing_bot">
+  <link name="base_link">
+    <inertial><origin xyz="-0.000000 0.000000 0.025000" rpy="0 0 0"/><mass value="0.60000"/>
+      <inertia ixx="4.4500e-04" ixy="-2.3874e-21" ixz="1.8652e-21" iyy="1.1050e-03" iyz="0.0000e+00" izz="1.3000e-03"/></inertial>
+    <visual><origin xyz="0.000000 0.000000 0.000000" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/base_link.stl" scale="0.001 0.001 0.001"/></geometry><material name="base_link_mat"><color rgba="0.35 0.35 0.37 1"/></material></visual>
+    <collision><origin xyz="0.000000 0.000000 0.000000" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/base_link.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <link name="thigh_R">
+    <inertial><origin xyz="-0.015562 0.002643 -0.026954" rpy="0 0 0"/><mass value="0.04044"/>
+      <inertia ixx="3.8831e-05" ixy="-1.6632e-06" ixz="-2.1332e-05" iyy="5.1784e-05" iyz="-2.8807e-06" izz="1.4199e-05"/></inertial>
+    <visual><origin xyz="0.000000 -0.044000 -0.025000" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/thigh_R.stl" scale="0.001 0.001 0.001"/></geometry><material name="thigh_R_mat"><color rgba="0.55 0.57 0.6 1"/></material></visual>
+    <collision><origin xyz="0.000000 -0.044000 -0.025000" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/thigh_R.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <link name="shin_R">
+    <inertial><origin xyz="0.015562 0.002643 -0.026954" rpy="0 0 0"/><mass value="0.04044"/>
+      <inertia ixx="3.8831e-05" ixy="1.6632e-06" ixz="2.1332e-05" iyy="5.1784e-05" iyz="-2.8807e-06" izz="1.4199e-05"/></inertial>
+    <visual><origin xyz="0.050000 -0.050000 0.061603" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/shin_R.stl" scale="0.001 0.001 0.001"/></geometry><material name="shin_R_mat"><color rgba="0.65 0.67 0.7 1"/></material></visual>
+    <collision><origin xyz="0.050000 -0.050000 0.061603" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/shin_R.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <link name="wheel_R">
+    <inertial><origin xyz="-0.000000 0.000000 0.000000" rpy="0 0 0"/><mass value="0.07471"/>
+      <inertia ixx="2.8061e-05" ixy="9.1241e-22" ixz="4.3029e-21" iyy="5.1141e-05" iyz="-2.6226e-19" izz="2.8061e-05"/></inertial>
+    <visual><origin xyz="-0.000000 -0.063000 0.148205" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/wheel_R.stl" scale="0.001 0.001 0.001"/></geometry><material name="wheel_R_mat"><color rgba="0.12 0.12 0.13 1"/></material></visual>
+    <collision><origin xyz="-0.000000 -0.063000 0.148205" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/wheel_R.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <link name="thigh_L">
+    <inertial><origin xyz="-0.015562 -0.002643 -0.026954" rpy="0 0 0"/><mass value="0.04044"/>
+      <inertia ixx="3.8831e-05" ixy="1.6632e-06" ixz="-2.1332e-05" iyy="5.1784e-05" iyz="2.8807e-06" izz="1.4199e-05"/></inertial>
+    <visual><origin xyz="0.000000 0.044000 -0.025000" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/thigh_L.stl" scale="0.001 0.001 0.001"/></geometry><material name="thigh_L_mat"><color rgba="0.55 0.57 0.6 1"/></material></visual>
+    <collision><origin xyz="0.000000 0.044000 -0.025000" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/thigh_L.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <link name="shin_L">
+    <inertial><origin xyz="0.015562 -0.002643 -0.026954" rpy="0 0 0"/><mass value="0.04044"/>
+      <inertia ixx="3.8831e-05" ixy="-1.6632e-06" ixz="2.1332e-05" iyy="5.1784e-05" iyz="2.8807e-06" izz="1.4199e-05"/></inertial>
+    <visual><origin xyz="0.050000 0.050000 0.061603" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/shin_L.stl" scale="0.001 0.001 0.001"/></geometry><material name="shin_L_mat"><color rgba="0.65 0.67 0.7 1"/></material></visual>
+    <collision><origin xyz="0.050000 0.050000 0.061603" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/shin_L.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <link name="wheel_L">
+    <inertial><origin xyz="-0.000000 -0.000000 0.000000" rpy="0 0 0"/><mass value="0.07471"/>
+      <inertia ixx="2.8061e-05" ixy="3.2494e-21" ixz="3.0092e-21" iyy="5.1141e-05" iyz="0.0000e+00" izz="2.8061e-05"/></inertial>
+    <visual><origin xyz="-0.000000 0.063000 0.148205" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/wheel_L.stl" scale="0.001 0.001 0.001"/></geometry><material name="wheel_L_mat"><color rgba="0.12 0.12 0.13 1"/></material></visual>
+    <collision><origin xyz="-0.000000 0.063000 0.148205" rpy="0 0 0"/><geometry><mesh filename="package://dynamic_balancing_bot_description/meshes/wheel_L.stl" scale="0.001 0.001 0.001"/></geometry></collision>
+  </link>
+  <joint name="hip_R" type="revolute">
+    <parent link="base_link"/><child link="thigh_R"/>
+    <origin xyz="0.000000 0.044000 0.025000" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-0.9" upper="0.9" effort="5.0" velocity="10.0"/>
+    <dynamics damping="0.01" friction="0.0"/>
+  </joint>
+  <joint name="knee_R" type="revolute">
+    <parent link="thigh_R"/><child link="shin_R"/>
+    <origin xyz="-0.050000 0.006000 -0.086603" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-0.9" upper="0.9" effort="5.0" velocity="10.0"/>
+    <dynamics damping="0.01" friction="0.0"/>
+  </joint>
+  <joint name="wheel_joint_R" type="continuous">
+    <parent link="shin_R"/><child link="wheel_R"/>
+    <origin xyz="0.050000 0.013000 -0.086603" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit effort="1.0" velocity="60.0"/>
+    <dynamics damping="0.01" friction="0.0"/>
+  </joint>
+  <joint name="hip_L" type="revolute">
+    <parent link="base_link"/><child link="thigh_L"/>
+    <origin xyz="0.000000 -0.044000 0.025000" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-0.9" upper="0.9" effort="5.0" velocity="10.0"/>
+    <dynamics damping="0.01" friction="0.0"/>
+  </joint>
+  <joint name="knee_L" type="revolute">
+    <parent link="thigh_L"/><child link="shin_L"/>
+    <origin xyz="-0.050000 -0.006000 -0.086603" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-0.9" upper="0.9" effort="5.0" velocity="10.0"/>
+    <dynamics damping="0.01" friction="0.0"/>
+  </joint>
+  <joint name="wheel_joint_L" type="continuous">
+    <parent link="shin_L"/><child link="wheel_L"/>
+    <origin xyz="0.050000 -0.013000 -0.086603" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit effort="1.0" velocity="60.0"/>
+    <dynamics damping="0.01" friction="0.0"/>
+  </joint>
+</robot>
