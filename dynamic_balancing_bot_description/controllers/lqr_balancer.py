@@ -165,26 +165,34 @@ class LQRBalancer:
         data: mujoco.MjData,
         est: EstimatedState,
         *,
+        pitch_ref_rad: Optional[float] = None,
         pitch_override: Optional[float] = None,
     ) -> ControlTelemetry:
         """Compute LQR wheel torques and PD+FF leg-hold torques from ESTIMATED state.
 
-        This is the Phase 6 integration point: controller uses ONLY estimated states
+        This is the Phase 6/7 integration point: controller uses ONLY estimated states
         (from IMU + wheel encoders via StateEstimator), not ground truth.
 
         Args:
             data: MuJoCo data for writing ctrl outputs and leg joint PD+FF
             est: EstimatedState from StateEstimator.update()
+            pitch_ref_rad: Optional absolute pitch reference (rad). If None, uses theta_eq.
+                           Used by Phase 7 velocity controller for locomotion.
             pitch_override: Optional raw pitch for telemetry (uses est.pitch_err_rad + theta_eq if None)
 
         Returns:
             ControlTelemetry with estimated state values and actuator commands.
         """
+        # Determine pitch reference: theta_eq for balance, or commanded pitch_ref for locomotion
+        pitch_ref = pitch_ref_rad if pitch_ref_rad is not None else self.cfg.theta_eq_rad
+
         # Build LQR state vector from estimated state
-        # Note: LQR state is [x, x_dot, pitch - theta_eq, pitch_rate]
-        # EstimatedState has pitch_err_rad = pitch - theta_eq already
+        # LQR state is [x, x_dot, pitch - pitch_ref, pitch_rate]
+        # Note: est.pitch_err_rad = pitch - theta_eq, so we need to adjust
+        pitch_err_from_ref = est.pitch_err_rad + self.cfg.theta_eq_rad - pitch_ref
+
         s = np.array(
-            [est.x_m, est.x_dot_mps, est.pitch_err_rad, est.pitch_rate_rps],
+            [est.x_m, est.x_dot_mps, pitch_err_from_ref, est.pitch_rate_rps],
             dtype=float,
         )
 
@@ -219,7 +227,7 @@ class LQRBalancer:
             x_m=est.x_m,
             x_dot_mps=est.x_dot_mps,
             pitch_rad=pitch_raw,
-            pitch_err_rad=est.pitch_err_rad,
+            pitch_err_rad=pitch_err_from_ref,  # Error relative to pitch_ref
             pitch_rate_rps=est.pitch_rate_rps,
             wheel_tau_raw_nm=tau_w_raw,
             wheel_tau_cmd_nm=tau_w_cmd,
