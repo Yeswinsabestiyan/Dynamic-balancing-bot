@@ -81,3 +81,61 @@ class PPOConfig:
     checkpoint_freq: int = 25_000
     eval_freq: int = 10_000
     n_eval_episodes: int = 5
+
+
+@dataclass(frozen=True)
+class LocomotionRewardConfig:
+    """Weights and scales for Phase 9 velocity-tracking locomotion reward."""
+
+    alive_bonus: float = 1.0
+    w_upright: float = 0.5
+    w_vel_coarse: float = 2.0
+    w_vel_fine: float = 1.0
+    w_vel_l1: float = 1.5
+    w_pitch_rate: float = 0.05
+    w_torque: float = 0.02
+    w_smooth: float = 0.03
+    w_sym: float = 0.30
+    w_yaw_rate: float = 0.30
+    fall_penalty: float = -20.0
+
+    pitch_scale_rad: float = 0.25
+    pitch_rate_scale_rps: float = 5.0
+    yaw_rate_scale_rps: float = 1.5
+    vel_coarse_scale_mps: float = 0.15
+    vel_fine_scale_mps: float = 0.05
+
+
+@dataclass(frozen=True)
+class LocomotionRLConfig(RLConfig):
+    """Environment configuration for Phase 9 wheel-only PPO locomotion."""
+
+    episode_duration_s: float = 10.0
+    init_pitch_range_deg: float = 4.0
+    max_vel_cmd_mps: float = 0.30
+    max_accel_mps2: float = 0.30
+    max_decel_mps2: float = 0.40
+    # Command mode: "zero" (Stage A), "constant" (Stage B/C), "random_steps" (Stage D)
+    command_mode: str = "random_steps"
+    cmd_change_interval_s: float = 2.5
+    zero_cmd_prob: float = 0.25
+
+    loco_reward: LocomotionRewardConfig = field(default_factory=LocomotionRewardConfig)
+
+
+@dataclass(frozen=True)
+class LocomotionPPOConfig(PPOConfig):
+    """PPO hyperparameters and curriculum budget for Phase 9 locomotion."""
+
+    n_steps: int = 1024
+    batch_size: int = 256
+    n_epochs: int = 10
+    learning_rate: float = 3e-4
+    ent_coef: float = 0.005
+    log_std_init: float = -0.7
+    stage_a_steps: int = 60_000
+    stage_b_steps: int = 100_000
+    stage_c_steps: int = 140_000
+    stage_d_steps: int = 300_000
+    checkpoint_freq: int = 50_000
+    eval_freq: int = 25_000

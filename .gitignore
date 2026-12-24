@@ -14,3 +14,4 @@ MUJOCO_LOG.TXT
 # RL training artifacts
 rl/checkpoints/
 rl/logs/
+rl/policies/locomotion/stages/
