@@ -19,7 +19,7 @@ from estimators.state_estimator import EstimatedState, StateEstimator
 
 
 class DynamicLocomotionEnv(gym.Env):
-    """Wheel-only PPO locomotion environment with sensor-only 15D observations.
+    """Wheel-only PPO locomotion environment with sensor-only 17D observations.
 
     Action space:
         Box(-1.0, 1.0, shape=(2,), dtype=float32) -> [wheel_R_torque, wheel_L_torque]
@@ -27,8 +27,8 @@ class DynamicLocomotionEnv(gym.Env):
         Hip and knee joints are held at 0 rad by the validated Phase 4/6 sensor-driven PD+FF.
 
     Observation space:
-        15D normalized vector built strictly from StateEstimator, MuJoCo joint/wheel sensors,
-        and the current rate-limited target velocity command.
+        17D normalized vector built strictly from StateEstimator, MuJoCo joint/wheel/gyro
+        sensors, the rate-limited target velocity command, and velocity tracking error.
     """
 
     metadata = {"render_modes": ["human"], "render_fps": 100}
@@ -198,7 +198,6 @@ class DynamicLocomotionEnv(gym.Env):
         if options and "command_schedule" in options:
             self._command_schedule = list(options["command_schedule"])
             self._v_target = float(self._command_schedule[0][1])
-            self._v_cmd = self._v_target
         elif options and "target_vel_mps" in options:
             self._v_target = float(options["target_vel_mps"])
         elif self.cfg.command_mode == "zero":

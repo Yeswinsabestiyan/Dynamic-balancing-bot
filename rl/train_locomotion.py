@@ -94,9 +94,6 @@ def train_curriculum(
         d.mkdir(parents=True, exist_ok=True)
 
     stages = build_stage_configs(ppo_cfg, scale=scale)
-    eval_cfg = stages[-1][2]
-    eval_env = DummyVecEnv([make_loco_env(999, run_seed, eval_cfg)])
-
     vec_cls = SubprocVecEnv if (use_subproc and envs > 1) else DummyVecEnv
     model: PPO | None = None
     t_total = time.time()
@@ -104,6 +101,10 @@ def train_curriculum(
     for idx, (stage_name, stage_steps, stage_cfg) in enumerate(stages):
         print(f"\n=== Curriculum {stage_name} ({stage_steps:,} steps, max_vel=+-{stage_cfg.max_vel_cmd_mps:.2f} m/s) ===")
         vec_env = vec_cls([make_loco_env(i, run_seed + idx * 100, stage_cfg) for i in range(envs)])
+        # Evaluate each stage on its own task; only the final Stage D writes to policies/locomotion/best_model
+        stage_eval_env = DummyVecEnv([make_loco_env(999 + idx, run_seed, stage_cfg)])
+        stage_best_dir = best_dir if idx == len(stages) - 1 else (policies_dir / "stages" / stage_name.lower())
+        stage_best_dir.mkdir(parents=True, exist_ok=True)
 
         if model is None:
             model = PPO(
@@ -136,9 +137,9 @@ def train_curriculum(
                     name_prefix=f"ppo_loco_{stage_name.lower()}",
                 ),
                 EvalCallback(
-                    eval_env,
-                    best_model_save_path=str(best_dir),
-                    log_path=str(logs_dir),
+                    stage_eval_env,
+                    best_model_save_path=str(stage_best_dir),
+                    log_path=str(logs_dir / stage_name.lower()),
                     eval_freq=max(1, ppo_cfg.eval_freq // envs),
                     n_eval_episodes=ppo_cfg.n_eval_episodes,
                     deterministic=True,
@@ -158,6 +159,7 @@ def train_curriculum(
         )
         print(f"Finished {stage_name} in {time.time() - t0:.1f}s")
         vec_env.close()
+        stage_eval_env.close()
 
     assert model is not None
     final_path = policies_dir / "ppo_locomotion_final.zip"
@@ -166,7 +168,6 @@ def train_curriculum(
     elapsed = time.time() - t_total
     print(f"\nCurriculum training complete in {elapsed:.1f}s ({total_steps / elapsed:.0f} steps/s). Saved: {final_path}")
 
-    eval_env.close()
     return final_path
 
 

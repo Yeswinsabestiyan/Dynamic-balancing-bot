@@ -93,7 +93,12 @@ def eval_ppo_scenario(
     }
 
 
-def eval_phase7_scenario(scenario: dict, init_deg: float = 0.0) -> dict:
+def eval_phase7_scenario(
+    scenario: dict,
+    init_deg: float = 0.0,
+    control_hz: int = 100,
+) -> dict:
+    """Evaluate Phase 7 classical controller at the given control rate (100 Hz or 1000 Hz)."""
     cfg = LQRConfig()
     model = mujoco.MjModel.from_xml_path(str(LocomotionRLConfig().model_path))
     data = mujoco.MjData(model)
@@ -123,6 +128,8 @@ def eval_phase7_scenario(scenario: dict, init_deg: float = 0.0) -> dict:
     vel_ctrl.reset()
 
     dt = model.opt.timestep
+    ctrl_skip = max(1, int(round(1.0 / (control_hz * dt))))
+    dt_ctrl = ctrl_skip * dt
     steps = int(round(scenario["duration_s"] / dt))
     sched = scenario["schedule"]
     s_idx = 0
@@ -132,6 +139,9 @@ def eval_phase7_scenario(scenario: dict, init_deg: float = 0.0) -> dict:
     pitch_errs, vel_errs, wheel_taus, sats = [], [], [], []
     survived = True
     n_run = 0
+    last_cmd_vel = 0.0
+    last_tau_abs = 0.0
+    last_sat = False
 
     for i in range(steps):
         t = i * dt
@@ -144,28 +154,33 @@ def eval_phase7_scenario(scenario: dict, init_deg: float = 0.0) -> dict:
         else:
             data.xfrc_applied[base_bid, 0] = 0.0
 
-        mujoco.mj_kinematics(model, data)
-        mujoco.mj_comPos(model, data)
-        mujoco.mj_comVel(model, data)
-        mujoco.mj_sensorPos(model, data)
-        mujoco.mj_sensorVel(model, data)
+        if i % ctrl_skip == 0:
+            mujoco.mj_kinematics(model, data)
+            mujoco.mj_comPos(model, data)
+            mujoco.mj_comVel(model, data)
+            mujoco.mj_sensorPos(model, data)
+            mujoco.mj_sensorVel(model, data)
 
-        s_est = est.update(data)
-        pitch_ref, v_tel = vel_ctrl.update(s_est, dt)
-        tel = ctrl.apply_control_from_estimate(
-            data,
-            s_est,
-            pitch_ref_rad=pitch_ref,
-            x_ref_m=v_tel.x_ref_m,
-            x_dot_ref_mps=v_tel.x_dot_cmd_mps,
-            u_ff_nm=v_tel.u_ff_nm,
-        )
+            s_est = est.update(data)
+            pitch_ref, v_tel = vel_ctrl.update(s_est, dt_ctrl)
+            tel = ctrl.apply_control_from_estimate(
+                data,
+                s_est,
+                pitch_ref_rad=pitch_ref,
+                x_ref_m=v_tel.x_ref_m,
+                x_dot_ref_mps=v_tel.x_dot_cmd_mps,
+                u_ff_nm=v_tel.u_ff_nm,
+            )
+            last_cmd_vel = v_tel.x_dot_cmd_mps
+            last_tau_abs = abs(tel.wheel_tau_cmd_nm)
+            last_sat = bool(tel.wheel_saturated)
+
         s_gt, _ = ctrl.extract_state(data)
         err_deg = float(np.rad2deg(s_gt[2]))
         pitch_errs.append(err_deg)
-        vel_errs.append(float(s_gt[1] - v_tel.x_dot_cmd_mps))
-        wheel_taus.append(abs(tel.wheel_tau_cmd_nm))
-        sats.append(1.0 if tel.wheel_saturated else 0.0)
+        vel_errs.append(float(s_gt[1] - last_cmd_vel))
+        wheel_taus.append(last_tau_abs)
+        sats.append(1.0 if last_sat else 0.0)
         n_run += 1
         mujoco.mj_step(model, data)
         if abs(err_deg) > 45.0:
@@ -191,29 +206,30 @@ def evaluate_all(model_path: Path, init_tilts: tuple[float, ...] = (0.0, 2.5, -2
     policy = PPO.load(str(model_path), device="cpu")
     scenarios = build_scenarios()
 
-    print(f"=== Phase 9 Evaluation: PPO ({model_path.name}, 100 Hz) vs Phase 7 LQR (1000 Hz) ===")
-    print("Scenario            | Tilt | PPO Surv | P7 Surv | PPO vRMSE | P7 vRMSE | PPO pRMS | P7 pRMS | PPO Tau | P7 Tau | PPO Sat% | P7 Sat%")
-    ppo_surv_total = 0
-    p7_surv_total = 0
-    total_runs = 0
+    print(f"=== Phase 9 Evaluation: PPO ({model_path.name}, 100 Hz) vs Phase 7 LQR (100 Hz fair & 1000 Hz) ===")
+    print("Scenario            | Tilt | PPO Surv | P7-100 | P7-1k | PPO vRMSE | P7-100 vRMSE | P7-1k vRMSE | PPO pRMS | P7-100 pRMS | PPO x_m")
+    ppo_surv, p7_100_surv, p7_1k_surv, total_runs = 0, 0, 0, 0
 
     for sc in scenarios:
         for deg in init_tilts:
             p = eval_ppo_scenario(policy, sc, init_deg=deg)
-            l = eval_phase7_scenario(sc, init_deg=deg)
+            l100 = eval_phase7_scenario(sc, init_deg=deg, control_hz=100)
+            l1k = eval_phase7_scenario(sc, init_deg=deg, control_hz=1000)
             total_runs += 1
-            ppo_surv_total += int(p["survived"])
-            p7_surv_total += int(l["survived"])
+            ppo_surv += int(p["survived"])
+            p7_100_surv += int(l100["survived"])
+            p7_1k_surv += int(l1k["survived"])
             print(
-                f"{sc['name']:19s} | {deg:+4.1f} | {str(p['survived']):8s} | {str(l['survived']):7s} | "
-                f"{p['vel_rmse_mps']:9.4f} | {l['vel_rmse_mps']:8.4f} | "
-                f"{p['pitch_rms_deg']:8.3f} | {l['pitch_rms_deg']:7.3f} | "
-                f"{p['avg_tau_nm']:7.4f} | {l['avg_tau_nm']:6.4f} | "
-                f"{p['sat_pct']:8.2f} | {l['sat_pct']:7.2f}"
+                f"{sc['name']:19s} | {deg:+4.1f} | {str(p['survived']):8s} | {str(l100['survived']):6s} | {str(l1k['survived']):5s} | "
+                f"{p['vel_rmse_mps']:9.4f} | {l100['vel_rmse_mps']:12.4f} | {l1k['vel_rmse_mps']:11.4f} | "
+                f"{p['pitch_rms_deg']:8.3f} | {l100['pitch_rms_deg']:11.3f} | {p['final_x_m']:+7.3f}"
             )
 
-    print(f"\nOverall Survival: PPO {ppo_surv_total}/{total_runs} ({100*ppo_surv_total/total_runs:.1f}%) | "
-          f"Phase 7 {p7_surv_total}/{total_runs} ({100*p7_surv_total/total_runs:.1f}%)")
+    print(
+        f"\nOverall Survival -> PPO (100 Hz): {ppo_surv}/{total_runs} ({100*ppo_surv/total_runs:.1f}%) | "
+        f"Phase 7 (100 Hz): {p7_100_surv}/{total_runs} ({100*p7_100_surv/total_runs:.1f}%) | "
+        f"Phase 7 (1000 Hz): {p7_1k_surv}/{total_runs} ({100*p7_1k_surv/total_runs:.1f}%)"
+    )
 
 
 def main() -> None:

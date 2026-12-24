@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from rl.config import LocomotionRLConfig
 from rl.locomotion_env import DynamicLocomotionEnv
 from rl.observations import LocomotionObservationExtractor
+from rl.rewards import compute_locomotion_reward
 
 
 def test_gymnasium_api() -> None:
@@ -61,6 +62,12 @@ def test_command_ramping_and_schedule() -> None:
     diffs = np.abs(np.diff(cmds))
     assert np.max(diffs) <= cfg.max_decel_mps2 * env.dt_rl + 1e-6
     assert any(c > 0.1 for c in cmds), "Expected positive ramped command"
+    # Also verify non-zero initial schedule command ramps smoothly from 0.0
+    env.reset(seed=8, options={"init_pitch_deg": 0.0, "command_schedule": [(0.0, 0.3)]})
+    _, _, _, _, info0 = env.step(np.array([0.0, 0.0], dtype=np.float32))
+    assert info0["cmd_vel_mps"] <= cfg.max_accel_mps2 * env.dt_rl + 1e-6, (
+        f"Initial command jumped to {info0['cmd_vel_mps']}"
+    )
     env.close()
     print("   PASS")
 
@@ -104,14 +111,31 @@ def test_independent_parallel_states() -> None:
 
 
 def test_sensor_only_observations() -> None:
-    print("6. Sensor-only policy observations (no ground-truth leakage)...")
-    src = inspect.getsource(LocomotionObservationExtractor.build_locomotion)
+    print("6. Sensor-only observations and reward (no ground-truth leakage)...")
+    src_obs = inspect.getsource(LocomotionObservationExtractor.build_locomotion)
+    src_rew = inspect.getsource(compute_locomotion_reward)
     for forbidden in ("qpos", "qvel", "xpos", "xvel", "cvel", "qacc"):
-        assert forbidden not in src, f"Forbidden ground-truth field '{forbidden}' in observation builder"
+        assert forbidden not in src_obs, f"Forbidden ground-truth field '{forbidden}' in observation builder"
+        assert forbidden not in src_rew, f"Forbidden ground-truth field '{forbidden}' in reward function"
 
     env = DynamicLocomotionEnv()
-    obs, _ = env.reset(seed=3, options={"init_pitch_deg": 2.0, "target_vel_mps": 0.3})
-    assert abs(obs[-2] - (0.0 / 0.5)) < 1e-6 or abs(obs[-2] - (0.3 / 0.5)) < 1e-6
+    obs1, _ = env.reset(seed=3, options={"init_pitch_deg": 2.0, "target_vel_mps": 0.3})
+    assert abs(obs1[-2] - (0.0 / 0.5)) < 1e-6
+    rew1, _ = compute_locomotion_reward(
+        env._last_est, 0.1, env.obs_extractor.get_yaw_rate(env.data),
+        np.zeros(2), np.zeros(2), False, env.cfg.loco_reward,
+    )
+
+    # Mutate ground-truth qpos/qvel directly without updating sensors: obs & reward must be invariant
+    env.data.qpos[env.free_qpos_adr] += 5.0
+    env.data.qvel[0] += 3.0
+    obs2 = env.obs_extractor.build_locomotion(env._last_est, env.data, env._v_cmd)
+    rew2, _ = compute_locomotion_reward(
+        env._last_est, 0.1, env.obs_extractor.get_yaw_rate(env.data),
+        np.zeros(2), np.zeros(2), False, env.cfg.loco_reward,
+    )
+    assert np.allclose(obs1, obs2, atol=1e-12), "Observation leaked ground-truth qpos/qvel!"
+    assert abs(rew1 - rew2) < 1e-12, "Reward leaked ground-truth qpos/qvel!"
     env.close()
     print("   PASS")
 
