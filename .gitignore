@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# IDE & MuJoCo logs
+.vscode/
+MUJOCO_LOG.TXT
+
+# Backup files
+*.backup
+*.phase*_backup

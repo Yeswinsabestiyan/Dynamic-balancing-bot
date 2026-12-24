@@ -7,7 +7,7 @@ This document records all differences across the three model stages in `dynamic_
 ## 1. Original Fusion-Exported URDF vs Validated URDF (Phase 1)
 
 - **Original Fusion-exported URDF** (`urdf/dynamic_balancing_bot.urdf.backup` at commit `c136630`) and **Validated URDF** (`urdf/dynamic_balancing_bot.urdf` at commit `c136630`) are **byte-for-byte identical**.
-- Phase 1 validation confirmed the Fusion 360 export already satisfied kinematic tree requirements:
+- Phase 1 validation confirmed the generated URDF (from the agreed dimensions) already satisfied kinematic tree requirements:
   - Single root link (`base_link`), 7 links, 6 joints (`hip_R`, `knee_R`, `wheel_joint_R`, `hip_L`, `knee_L`, `wheel_joint_L`).
   - All joint axes aligned to `+Y` (`0 1 0`).
   - All 14 visual/collision STL mesh references resolve (`scale="0.001 0.001 0.001"`).
@@ -34,7 +34,7 @@ This document records all differences across the three model stages in `dynamic_
 
 ## 3. Mass & Inertia Table and `0.911 kg` vs `0.951 kg` Discrepancy
 
-### Mass & Inertia (Preserved Exactly from Fusion 360 URDF)
+### Mass & Inertia (Preserved Exactly from Validated URDF)
 
 | Body | Mass (kg) | COM in Body Frame (m) | Diagonal / Full Inertia (`kg·m²`) |
 |---|---:|---|---|
@@ -48,7 +48,7 @@ This document records all differences across the three model stages in `dynamic_
 | **Total** | **`0.91118`** | — | — |
 
 ### Source of `0.911 kg` vs `0.951 kg` Discrepancy
-- The exact sum of all 7 Fusion-exported links in both `dynamic_balancing_bot.urdf` and `dynamic_balancing_bot.xml` is:
+- The exact sum of all 7 links in both `dynamic_balancing_bot.urdf` and `dynamic_balancing_bot.xml` is:
   $$0.60000 + 4 \times 0.04044 + 2 \times 0.07471 = 0.91118\text{ kg}\ (\approx 0.911\text{ kg}).$$
 - The `0.951 kg` figure (`0.95162 kg`) equals `0.91118 + 0.04044 kg` — i.e., **double-counting one limb link** (`0.04044 kg`, 5 limb links instead of 4).
 - No link masses were modified; both URDF and MJCF retain the exact `0.91118 kg` total.
@@ -57,7 +57,7 @@ This document records all differences across the three model stages in `dynamic_
 
 ## 4. Measured Values vs Simulation Assumptions
 
-- **Measured / CAD-Derived (Fusion 360 & STL):**
+- **Measured / CAD-Derived (Agreed Dimensions & STL):**
   - All 7 link masses, COM positions, inertia tensors, joint origins, joint axes (`0 1 0`), and STL mesh geometries.
   - Wheel radius `0.035 m`, wheel width `0.020 m` (half-width `0.010 m`), limb Y half-width `0.007 m`, `base_link` bounding box `0.14 × 0.08 × 0.05 m`.
   - Joint limits (`±0.9 rad` hip/knee) and effort limits (`±5 Nm` hip/knee, `±1 Nm` wheels) from URDF.

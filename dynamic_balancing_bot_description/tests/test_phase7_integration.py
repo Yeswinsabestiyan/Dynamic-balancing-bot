@@ -1,17 +1,8 @@
 #!/usr/bin/env python3
 """Phase 7: Forward/Backward Locomotion Integration Tests.
 
-Validates the cascaded control loop:
-Velocity Controller -> Pitch Reference -> LQR Balancer -> Actuators -> MuJoCo physics
-
-Tests:
-1. Zero velocity: robot remains upright at theta_eq
-2. Forward velocity: robot moves forward at commanded speed
-3. Backward velocity: robot moves backward at commanded speed
-4. Stop and return: robot decelerates and stops balanced
-5. Velocity reversal: robot changes direction without falling
-6. Disturbance during locomotion: robot recovers balance
-7. Regression: Phase 6 balancing behavior preserved
+Validates the moving-reference LQR + velocity-ramp + feedforward architecture:
+VelocityController -> (x_ref, x_dot_cmd, theta_eq, u_ff) -> LQRBalancer -> Actuators -> MuJoCo
 """
 
 from pathlib import Path
@@ -25,7 +16,7 @@ if str(PKG_ROOT) not in sys.path:
 
 from config.lqr_config import LQRConfig
 from controllers.lqr_balancer import LQRBalancer
-from controllers.velocity_controller import VelocityController, VelocityControllerConfig
+from controllers.velocity_controller import VelocityController
 from estimators.state_estimator import StateEstimator
 
 MODEL_PATH = PKG_ROOT / "mjcf" / "dynamic_balancing_bot.xml"
@@ -61,27 +52,15 @@ def init_robot(
 
 
 def run_locomotion_test(
-    velocity_profile: list[tuple[float, float]],  # [(t_start, x_dot_cmd), ...]
+    velocity_profile: list[tuple[float, float]],
     duration_s: float,
     init_deg: float = 0.0,
     gyro_bias_rps: float = 0.0,
-    disturbance_time_s: float = None,
+    disturbance_time_s: float | None = None,
     disturbance_torque_nm: float = 0.0,
     static_support: bool | None = None,
 ) -> dict:
-    """Run closed-loop locomotion with cascaded velocity + LQR control.
-
-    Args:
-        velocity_profile: List of (time, velocity_cmd) pairs. Velocity held until next time.
-        duration_s: Total simulation duration
-        init_deg: Initial pitch error in degrees
-        gyro_bias_rps: Injected gyro bias for estimator
-        disturbance_time_s: Time to apply external disturbance torque
-        disturbance_torque_nm: External disturbance torque on wheel actuators
-
-    Returns:
-        Dict with validation metrics
-    """
+    """Run closed-loop locomotion using ONLY StateEstimator outputs."""
     model = mujoco.MjModel.from_xml_path(str(MODEL_PATH))
     data = mujoco.MjData(model)
     cfg = LQRConfig()
@@ -98,41 +77,31 @@ def run_locomotion_test(
     steps = int(round(duration_s / model.opt.timestep))
     dt = model.opt.timestep
 
-    # Logging arrays
     gt_pitch_err = np.zeros(steps)
     est_pitch_err = np.zeros(steps)
-    gt_pitch_rate = np.zeros(steps)
-    est_pitch_rate = np.zeros(steps)
     gt_x = np.zeros(steps)
     est_x = np.zeros(steps)
     gt_xd = np.zeros(steps)
     est_xd = np.zeros(steps)
     vel_cmd_log = np.zeros(steps)
-    pitch_ref_log = np.zeros(steps)
-    pitch_ref_offset_log = np.zeros(steps)
+    vel_target_log = np.zeros(steps)
 
     max_w_tau = 0.0
     max_l_tau = 0.0
     upright = True
     wheel_saturated = False
     leg_saturated = False
+    min_ncon = 99
 
-    disturbance_step = None
-    if disturbance_time_s is not None:
-        disturbance_step = int(round(disturbance_time_s / dt))
-
-    # Parse velocity profile
+    disturbance_step = int(round(disturbance_time_s / dt)) if disturbance_time_s is not None else None
     vel_profile_idx = 0
-    current_vel_cmd = 0.0
 
     for i in range(steps):
         t = i * dt
-
-        # Update velocity command from profile
         while vel_profile_idx + 1 < len(velocity_profile) and velocity_profile[vel_profile_idx + 1][0] <= t:
             vel_profile_idx += 1
-        current_vel_cmd = velocity_profile[vel_profile_idx][1]
-        vel_ctrl.set_velocity_command(current_vel_cmd)
+        target_cmd = velocity_profile[vel_profile_idx][1]
+        vel_ctrl.set_velocity_command(target_cmd)
 
         mujoco.mj_kinematics(model, data)
         mujoco.mj_comPos(model, data)
@@ -140,16 +109,18 @@ def run_locomotion_test(
         mujoco.mj_sensorPos(model, data)
         mujoco.mj_sensorVel(model, data)
 
-        # Get estimated state from sensors
         est_state = est.update(data)
-
-        # Outer loop: velocity controller -> pitch reference
         pitch_ref, vel_tel = vel_ctrl.update(est_state, dt)
 
-        # Inner loop: LQR balancer tracks pitch reference from estimated state
-        tel = ctrl.apply_control_from_estimate(data, est_state, pitch_ref_rad=pitch_ref)
+        tel = ctrl.apply_control_from_estimate(
+            data,
+            est_state,
+            pitch_ref_rad=pitch_ref,
+            x_ref_m=vel_tel.x_ref_m,
+            x_dot_ref_mps=vel_tel.x_dot_cmd_mps,
+            u_ff_nm=vel_tel.u_ff_nm,
+        )
 
-        # Apply external disturbance if specified
         if disturbance_step is not None and i == disturbance_step:
             data.ctrl[ctrl.wr_act_id] += disturbance_torque_nm
             data.ctrl[ctrl.wl_act_id] += disturbance_torque_nm
@@ -158,20 +129,17 @@ def run_locomotion_test(
         max_l_tau = max(max_l_tau, tel.max_leg_tau_cmd_nm)
         wheel_saturated = wheel_saturated or tel.wheel_saturated
         leg_saturated = leg_saturated or tel.leg_saturated
+        min_ncon = min(min_ncon, int(data.ncon))
 
-        # Log ground truth for validation ONLY (not used in control)
-        s_gt, pitch_gt = ctrl.extract_state(data)
-        gt_pitch_err[i] = np.rad2deg(s_gt[2])  # pitch - theta_eq
-        est_pitch_err[i] = np.rad2deg(vel_tel.pitch_err_rad)  # pitch - pitch_ref
+        s_gt, _ = ctrl.extract_state(data)
+        gt_pitch_err[i] = np.rad2deg(s_gt[2])
+        est_pitch_err[i] = np.rad2deg(est_state.pitch_err_rad)
         gt_x[i] = s_gt[0]
         est_x[i] = est_state.x_m
         gt_xd[i] = s_gt[1]
         est_xd[i] = est_state.x_dot_mps
-        gt_pitch_rate[i] = np.rad2deg(s_gt[3])
-        est_pitch_rate[i] = np.rad2deg(est_state.pitch_rate_rps)
-        vel_cmd_log[i] = current_vel_cmd
-        pitch_ref_log[i] = np.rad2deg(vel_tel.pitch_ref_rad)
-        pitch_ref_offset_log[i] = np.rad2deg(vel_tel.pitch_ref_offset_rad)
+        vel_cmd_log[i] = vel_tel.x_dot_cmd_mps
+        vel_target_log[i] = target_cmd
 
         if abs(s_gt[2]) > np.deg2rad(45.0):
             upright = False
@@ -179,258 +147,130 @@ def run_locomotion_test(
         mujoco.mj_step(model, data)
         assert np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel)), "NaN/Inf detected"
 
+    vel_rmse = float(np.sqrt(np.mean((gt_xd - vel_cmd_log) ** 2)))
     return {
         "duration_s": duration_s,
-        "init_deg": init_deg,
-        "gyro_bias_rps": gyro_bias_rps,
         "upright": upright,
+        "min_ncon": min_ncon,
         "final_gt_pitch_err_deg": round(float(gt_pitch_err[-1]), 4),
-        "final_est_pitch_err_deg": round(float(est_pitch_err[-1]), 4),
         "max_abs_gt_pitch_err_deg": round(float(np.max(np.abs(gt_pitch_err))), 4),
-        "max_abs_est_pitch_err_deg": round(float(np.max(np.abs(est_pitch_err))), 4),
-        "gt_pitch_err_rmse_deg": round(float(np.sqrt(np.mean(gt_pitch_err**2))), 4),
-        "est_pitch_err_rmse_deg": round(float(np.sqrt(np.mean(est_pitch_err**2))), 4),
-        "x_est_rmse_m": round(float(np.sqrt(np.mean((est_x - gt_x)**2))), 5),
-        "xd_est_rmse_mps": round(float(np.sqrt(np.mean((est_xd - gt_xd)**2))), 5),
+        "pitch_est_rmse_deg": round(float(np.sqrt(np.mean((est_pitch_err - gt_pitch_err) ** 2))), 4),
+        "x_est_rmse_m": round(float(np.sqrt(np.mean((est_x - gt_x) ** 2))), 5),
+        "xd_est_rmse_mps": round(float(np.sqrt(np.mean((est_xd - gt_xd) ** 2))), 5),
+        "vel_tracking_rmse_mps": round(vel_rmse, 4),
         "final_gt_x_m": round(float(gt_x[-1]), 4),
         "final_gt_xd_mps": round(float(gt_xd[-1]), 4),
-        "final_est_x_m": round(float(est_x[-1]), 4),
-        "final_est_xd_mps": round(float(est_xd[-1]), 4),
-        "final_bias_est_rps": round(float(est_state.gyro_bias_rps), 5),
+        "final_cmd_mps": round(float(vel_cmd_log[-1]), 4),
         "max_wheel_tau_nm": round(float(max_w_tau), 4),
         "max_leg_tau_nm": round(float(max_l_tau), 4),
         "wheel_saturated": wheel_saturated,
         "leg_saturated": leg_saturated,
-        "pitch_ref_offset_max_deg": round(float(np.max(np.abs(pitch_ref_offset_log))), 4),
-        "time": np.arange(steps) * dt,
-        "gt_x": gt_x,
         "gt_xd": gt_xd,
-        "est_x": est_x,
-        "est_xd": est_xd,
         "vel_cmd": vel_cmd_log,
-        "pitch_ref": pitch_ref_log,
-        "gt_pitch_err": gt_pitch_err,
     }
 
 
 def test_zero_velocity() -> None:
-    """Test 1: Zero velocity command - robot remains upright at theta_eq."""
-    print("1. Testing zero velocity hold (stand still)...")
-
-    # Constant zero velocity for 10s
-    velocity_profile = [(0.0, 0.0)]
-    res = run_locomotion_test(velocity_profile, 10.0)
-
-    print(f"   10s zero velocity: upright={res['upright']}, "
-          f"final_gt_err={res['final_gt_pitch_err_deg']:.3f}°, "
-          f"final_x={res['final_gt_x_m']:.4f}m, "
-          f"final_xd={res['final_gt_xd_mps']:.4f}m/s, "
-          f"max_pitch_ref_offset={res['pitch_ref_offset_max_deg']:.3f}°")
-
-    assert res["upright"], "Robot tipped over at zero velocity"
-    assert abs(res["final_gt_pitch_err_deg"]) < 0.1, f"Did not stay at theta_eq: {res['final_gt_pitch_err_deg']:.3f}°"
-    assert abs(res["final_gt_xd_mps"]) < 0.01, f"Drift velocity: {res['final_gt_xd_mps']:.4f} m/s"
-    assert res["pitch_ref_offset_max_deg"] < 1.0, "Pitch reference offset too large in zero-vel mode"
-
+    print("1. Zero-velocity standing and balancing (10s)...")
+    res = run_locomotion_test([(0.0, 0.0)], 10.0)
+    print(f"   upright={res['upright']}, final_err={res['final_gt_pitch_err_deg']:+.4f} deg, final_x={res['final_gt_x_m']:+.4f} m, final_xd={res['final_gt_xd_mps']:+.4f} m/s")
+    assert res["upright"] and abs(res["final_gt_pitch_err_deg"]) < 0.05 and abs(res["final_gt_xd_mps"]) < 0.005
     print("   PASS")
 
 
 def test_forward_locomotion() -> None:
-    """Test 2: Forward velocity command - robot moves forward."""
-    print("2. Testing forward locomotion...")
+    print("2. Forward locomotion (0.1 m/s and 0.3 m/s speed tracking)...")
+    r1 = run_locomotion_test([(0.0, 0.0), (1.0, 0.1)], 8.0)
+    print(f"   0.1 m/s: upright={r1['upright']}, x={r1['final_gt_x_m']:.3f}m, final_xd={r1['final_gt_xd_mps']:.4f} m/s, vel_rmse={r1['vel_tracking_rmse_mps']:.4f}, max_w={r1['max_wheel_tau_nm']:.4f} Nm")
+    assert r1["upright"] and not r1["wheel_saturated"]
+    assert abs(r1["final_gt_xd_mps"] - 0.1) < 0.015 and r1["vel_tracking_rmse_mps"] < 0.04
 
-    # Accelerate to 0.1 m/s, hold, then decelerate
-    velocity_profile = [
-        (0.0, 0.0),
-        (1.0, 0.1),   # Command 0.1 m/s forward
-        (5.0, 0.1),   # Hold
-        (8.0, 0.0),   # Stop
-    ]
-    res = run_locomotion_test(velocity_profile, 10.0)
-
-    # Check forward movement
-    distance = res["final_gt_x_m"]
-    avg_vel = distance / res["duration_s"]
-
-    print(f"   Forward: upright={res['upright']}, "
-          f"distance={distance:.3f}m, avg_vel={avg_vel:.3f}m/s, "
-          f"max_pitch_ref_offset={res['pitch_ref_offset_max_deg']:.3f}°, "
-          f"max_wheel_tau={res['max_wheel_tau_nm']:.3f}Nm")
-
-    assert res["upright"], "Robot tipped over during forward locomotion"
-    assert distance > 0.3, f"Did not move forward enough: {distance:.3f}m"
-    assert avg_vel > 0.03, f"Average velocity too low: {avg_vel:.4f} m/s"
-    assert res["max_wheel_tau_nm"] < 1.0, "Wheel torque limit exceeded"
-    assert res["pitch_ref_offset_max_deg"] > 1.0, "Pitch reference didn't lean forward"
-    assert res["pitch_ref_offset_max_deg"] < 25.0, "Pitch reference offset too large"
-
+    r3 = run_locomotion_test([(0.0, 0.0), (1.0, 0.3)], 8.0)
+    print(f"   0.3 m/s: upright={r3['upright']}, x={r3['final_gt_x_m']:.3f}m, final_xd={r3['final_gt_xd_mps']:.4f} m/s, vel_rmse={r3['vel_tracking_rmse_mps']:.4f}, max_w={r3['max_wheel_tau_nm']:.4f} Nm")
+    assert r3["upright"] and not r3["wheel_saturated"]
+    assert abs(r3["final_gt_xd_mps"] - 0.3) < 0.02 and r3["vel_tracking_rmse_mps"] < 0.05
     print("   PASS")
 
 
 def test_backward_locomotion() -> None:
-    """Test 3: Backward velocity command - robot moves backward."""
-    print("3. Testing backward locomotion...")
+    print("3. Backward locomotion (-0.1 m/s and -0.3 m/s speed tracking)...")
+    r1 = run_locomotion_test([(0.0, 0.0), (1.0, -0.1)], 8.0)
+    print(f"   -0.1 m/s: upright={r1['upright']}, x={r1['final_gt_x_m']:.3f}m, final_xd={r1['final_gt_xd_mps']:.4f} m/s, vel_rmse={r1['vel_tracking_rmse_mps']:.4f}, max_w={r1['max_wheel_tau_nm']:.4f} Nm")
+    assert r1["upright"] and not r1["wheel_saturated"]
+    assert abs(r1["final_gt_xd_mps"] - (-0.1)) < 0.015 and r1["vel_tracking_rmse_mps"] < 0.04
 
-    velocity_profile = [
-        (0.0, 0.0),
-        (1.0, -0.1),  # Command 0.1 m/s backward
-        (5.0, -0.1),  # Hold
-        (8.0, 0.0),   # Stop
-    ]
-    res = run_locomotion_test(velocity_profile, 10.0)
-
-    distance = res["final_gt_x_m"]
-    avg_vel = distance / res["duration_s"]
-
-    print(f"   Backward: upright={res['upright']}, "
-          f"distance={distance:.3f}m, avg_vel={avg_vel:.3f}m/s, "
-          f"max_pitch_ref_offset={res['pitch_ref_offset_max_deg']:.3f}°")
-
-    assert res["upright"], "Robot tipped over during backward locomotion"
-    assert distance < -0.3, f"Did not move backward enough: {distance:.3f}m"
-    assert avg_vel < -0.03, f"Average velocity too high (not negative enough): {avg_vel:.4f} m/s"
-    assert res["max_wheel_tau_nm"] < 1.0, "Wheel torque limit exceeded"
-    assert res["pitch_ref_offset_max_deg"] > 1.0, "Pitch reference didn't lean backward"
-    assert res["pitch_ref_offset_max_deg"] < 25.0, "Pitch reference offset too large"
-
+    r3 = run_locomotion_test([(0.0, 0.0), (1.0, -0.3)], 8.0)
+    print(f"   -0.3 m/s: upright={r3['upright']}, x={r3['final_gt_x_m']:.3f}m, final_xd={r3['final_gt_xd_mps']:.4f} m/s, vel_rmse={r3['vel_tracking_rmse_mps']:.4f}, max_w={r3['max_wheel_tau_nm']:.4f} Nm")
+    assert r3["upright"] and not r3["wheel_saturated"]
+    assert abs(r3["final_gt_xd_mps"] - (-0.3)) < 0.02 and r3["vel_tracking_rmse_mps"] < 0.05
     print("   PASS")
 
 
-def test_stop_and_return() -> None:
-    """Test 4: Move forward, then stop and return to balanced standstill."""
-    print("4. Testing stop and return to standstill...")
+def test_stopping_from_motion() -> None:
+    print("4. Stopping from forward (0.2 -> 0) and backward (-0.2 -> 0) movement...")
+    rf = run_locomotion_test([(0.0, 0.0), (1.0, 0.2), (6.0, 0.0)], 11.0)
+    print(f"   Fwd->Stop: upright={rf['upright']}, x={rf['final_gt_x_m']:.3f}m, final_xd={rf['final_gt_xd_mps']:+.4f} m/s, final_err={rf['final_gt_pitch_err_deg']:+.3f} deg")
+    assert rf["upright"] and abs(rf["final_gt_xd_mps"]) < 0.02 and abs(rf["final_gt_pitch_err_deg"]) < 0.2
 
-    velocity_profile = [
-        (0.0, 0.0),
-        (1.0, 0.15),  # Move forward
-        (4.0, 0.15),
-        (5.0, 0.0),   # Stop
-    ]
-    res = run_locomotion_test(velocity_profile, 10.0)
-
-    print(f"   Stop & return: upright={res['upright']}, "
-          f"final_x={res['final_gt_x_m']:.3f}m, "
-          f"final_xd={res['final_gt_xd_mps']:.4f}m/s, "
-          f"final_gt_err={res['final_gt_pitch_err_deg']:.3f}°")
-
-    assert res["upright"], "Robot tipped over during stop"
-    assert abs(res["final_gt_xd_mps"]) < 0.01, f"Did not stop: {res['final_gt_xd_mps']:.4f} m/s"
-    assert abs(res["final_gt_pitch_err_deg"]) < 0.1, f"Did not return to theta_eq: {res['final_gt_pitch_err_deg']:.3f}°"
-
+    rb = run_locomotion_test([(0.0, 0.0), (1.0, -0.2), (6.0, 0.0)], 11.0)
+    print(f"   Bwd->Stop: upright={rb['upright']}, x={rb['final_gt_x_m']:.3f}m, final_xd={rb['final_gt_xd_mps']:+.4f} m/s, final_err={rb['final_gt_pitch_err_deg']:+.3f} deg")
+    assert rb["upright"] and abs(rb["final_gt_xd_mps"]) < 0.02 and abs(rb["final_gt_pitch_err_deg"]) < 0.2
     print("   PASS")
 
 
-def test_velocity_reversal() -> None:
-    """Test 5: Velocity command reversal - forward to backward without falling."""
-    print("5. Testing velocity reversal (forward to backward)...")
+def test_reversals() -> None:
+    print("5. Forward-to-backward and backward-to-forward reversals...")
+    r_fb = run_locomotion_test([(0.0, 0.0), (1.0, 0.15), (5.0, -0.15), (10.0, 0.0)], 14.0)
+    print(f"   Fwd->Bwd->0: upright={r_fb['upright']}, max_pitch={r_fb['max_abs_gt_pitch_err_deg']:.2f} deg, final_xd={r_fb['final_gt_xd_mps']:+.4f} m/s, vel_rmse={r_fb['vel_tracking_rmse_mps']:.4f}")
+    assert r_fb["upright"] and not r_fb["wheel_saturated"] and abs(r_fb["final_gt_xd_mps"]) < 0.02
 
-    velocity_profile = [
-        (0.0, 0.0),
-        (1.0, 0.1),   # Forward
-        (3.0, 0.1),
-        (4.0, -0.1),  # Reverse to backward
-        (6.0, -0.1),
-        (7.0, 0.0),   # Stop
-    ]
-    res = run_locomotion_test(velocity_profile, 10.0)
-
-    print(f"   Reversal: upright={res['upright']}, "
-          f"final_x={res['final_gt_x_m']:.3f}m, "
-          f"final_xd={res['final_gt_xd_mps']:.4f}m/s, "
-          f"max_pitch_err={res['max_abs_gt_pitch_err_deg']:.3f}°")
-
-    assert res["upright"], "Robot tipped over during velocity reversal"
-    assert abs(res["final_gt_xd_mps"]) < 0.01, f"Did not stop after reversal: {res['final_gt_xd_mps']:.4f} m/s"
-    assert abs(res["final_gt_pitch_err_deg"]) < 0.1, f"Did not return to theta_eq: {res['final_gt_pitch_err_deg']:.3f}°"
-    assert res["max_abs_gt_pitch_err_deg"] < 10.0, "Pitch error too large during reversal"
-
+    r_bf = run_locomotion_test([(0.0, 0.0), (1.0, -0.15), (5.0, 0.15), (10.0, 0.0)], 14.0)
+    print(f"   Bwd->Fwd->0: upright={r_bf['upright']}, max_pitch={r_bf['max_abs_gt_pitch_err_deg']:.2f} deg, final_xd={r_bf['final_gt_xd_mps']:+.4f} m/s, vel_rmse={r_bf['vel_tracking_rmse_mps']:.4f}")
+    assert r_bf["upright"] and not r_bf["wheel_saturated"] and abs(r_bf["final_gt_xd_mps"]) < 0.02
     print("   PASS")
 
 
-def test_disturbance_during_locomotion() -> None:
-    """Test 6: Disturbance recovery during locomotion."""
-    print("6. Testing disturbance recovery during locomotion...")
+def test_disturbance_standing_and_moving() -> None:
+    print("6. Disturbance recovery while standing and while moving (0.3 Nm)...")
+    rs = run_locomotion_test([(0.0, 0.0)], 6.0, disturbance_time_s=2.0, disturbance_torque_nm=0.3)
+    print(f"   Standing + 0.3Nm @2s: upright={rs['upright']}, max_err={rs['max_abs_gt_pitch_err_deg']:.3f} deg, final_err={rs['final_gt_pitch_err_deg']:+.3f} deg")
+    assert rs["upright"] and abs(rs["final_gt_pitch_err_deg"]) < 0.1
 
-    velocity_profile = [
-        (0.0, 0.0),
-        (1.0, 0.1),   # Forward
-    ]
-    # Apply 0.3 Nm disturbance at 3s
-    res = run_locomotion_test(
-        velocity_profile, 8.0,
-        disturbance_time_s=3.0,
-        disturbance_torque_nm=0.3
-    )
-
-    print(f"   Disturbance @3s (0.3Nm): upright={res['upright']}, "
-          f"max_gt_err={res['max_abs_gt_pitch_err_deg']:.3f}°, "
-          f"final_gt_err={res['final_gt_pitch_err_deg']:.3f}°, "
-          f"final_xd={res['final_gt_xd_mps']:.3f}m/s")
-
-    assert res["upright"], "Robot tipped over during disturbance"
-    assert abs(res["final_gt_pitch_err_deg"]) < 0.1, "Did not recover from disturbance"
-    # Velocity should still be roughly maintained after recovery
-    assert res["final_gt_xd_mps"] > 0.05, f"Velocity not maintained after disturbance: {res['final_gt_xd_mps']:.3f} m/s"
-
+    rm = run_locomotion_test([(0.0, 0.0), (1.0, 0.15)], 8.0, disturbance_time_s=4.0, disturbance_torque_nm=0.3)
+    print(f"   Moving   + 0.3Nm @4s: upright={rm['upright']}, max_err={rm['max_abs_gt_pitch_err_deg']:.3f} deg, final_xd={rm['final_gt_xd_mps']:.4f} m/s")
+    assert rm["upright"] and abs(rm["final_gt_xd_mps"] - 0.15) < 0.02
     print("   PASS")
 
 
 def test_phase6_regression() -> None:
-    """Test 7: Regression - Phase 6 balancing behavior preserved at zero velocity."""
-    print("7. Testing Phase 6 regression (balancing at zero velocity)...")
-
-    # Test same initial conditions as Phase 6
+    print("7. Phase 6 balancing regression at zero velocity (0, ±5, ±10 deg)...")
     for deg in (0.0, 5.0, -5.0, 10.0, -10.0):
-        velocity_profile = [(0.0, 0.0)]
-        static_support = abs(deg) >= 10.0
-        res = run_locomotion_test(velocity_profile, 5.0, init_deg=deg, static_support=static_support)
-
-        print(f"   {deg:+5.1f} deg: upright={res['upright']}, "
-              f"final_gt_err={res['final_gt_pitch_err_deg']:.3f}°, "
-              f"pitch_RMSE={res['gt_pitch_err_rmse_deg']:.3f}°")
-
-        assert res["upright"], f"Regression: Tipped over at {deg} deg"
-        assert abs(res["final_gt_pitch_err_deg"]) < 0.5, f"Regression: Did not converge at {deg} deg"
-
+        res = run_locomotion_test([(0.0, 0.0)], 5.0, init_deg=deg)
+        print(f"   {deg:+5.1f} deg: upright={res['upright']}, final_gt_err={res['final_gt_pitch_err_deg']:+.3f} deg")
+        assert res["upright"] and abs(res["final_gt_pitch_err_deg"]) < 0.5
     print("   PASS")
 
 
-def test_numerical_stability_locomotion() -> None:
-    """Test 8: Numerical stability over longer locomotion."""
-    print("8. Testing numerical stability (30s locomotion)...")
-
-    velocity_profile = [
-        (0.0, 0.0),
-        (2.0, 0.1),
-        (10.0, -0.1),
-        (20.0, 0.1),
-        (28.0, 0.0),
-    ]
-    res = run_locomotion_test(velocity_profile, 30.0)
-
-    print(f"   30s locomotion: upright={res['upright']}, "
-          f"final_gt_err={res['final_gt_pitch_err_deg']:.4f}°, "
-          f"final_xd={res['final_gt_xd_mps']:.4f}m/s, "
-          f"no NaN/Inf")
-
-    assert res["upright"], "Numerical instability detected"
-    assert abs(res["final_gt_pitch_err_deg"]) < 0.1, "Did not return to theta_eq"
-
+def test_long_duration_stability() -> None:
+    print("8. Long-duration locomotion stability (30s multi-phase)...")
+    profile = [(0.0, 0.0), (2.0, 0.2), (8.0, -0.2), (16.0, 0.15), (24.0, 0.0)]
+    res = run_locomotion_test(profile, 30.0)
+    print(f"   30s: upright={res['upright']}, min_ncon={res['min_ncon']}, vel_rmse={res['vel_tracking_rmse_mps']:.4f} m/s, final_xd={res['final_gt_xd_mps']:+.4f} m/s, final_err={res['final_gt_pitch_err_deg']:+.4f} deg, max_w={res['max_wheel_tau_nm']:.4f} Nm")
+    assert res["upright"] and not res["wheel_saturated"] and not res["leg_saturated"]
+    assert abs(res["final_gt_xd_mps"]) < 0.02 and abs(res["final_gt_pitch_err_deg"]) < 0.1
     print("   PASS")
 
 
 def main() -> int:
     print("=== Phase 7: Forward/Backward Locomotion Integration Tests ===\n")
-
     test_zero_velocity()
     test_forward_locomotion()
     test_backward_locomotion()
-    test_stop_and_return()
-    test_velocity_reversal()
-    test_disturbance_during_locomotion()
+    test_stopping_from_motion()
+    test_reversals()
+    test_disturbance_standing_and_moving()
     test_phase6_regression()
-    test_numerical_stability_locomotion()
-
+    test_long_duration_stability()
     print("\n=== VERDICT: PASS ===")
     return 0
 

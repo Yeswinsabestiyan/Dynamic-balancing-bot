@@ -166,6 +166,9 @@ class LQRBalancer:
         est: EstimatedState,
         *,
         pitch_ref_rad: Optional[float] = None,
+        x_ref_m: float = 0.0,
+        x_dot_ref_mps: float = 0.0,
+        u_ff_nm: float = 0.0,
         pitch_override: Optional[float] = None,
     ) -> ControlTelemetry:
         """Compute LQR wheel torques and PD+FF leg-hold torques from ESTIMATED state.
@@ -177,7 +180,9 @@ class LQRBalancer:
             data: MuJoCo data for writing ctrl outputs and leg joint PD+FF
             est: EstimatedState from StateEstimator.update()
             pitch_ref_rad: Optional absolute pitch reference (rad). If None, uses theta_eq.
-                           Used by Phase 7 velocity controller for locomotion.
+            x_ref_m: Moving position reference (m), default 0.0 for Phase 6 balancing.
+            x_dot_ref_mps: Velocity reference (m/s), default 0.0 for Phase 6 balancing.
+            u_ff_nm: Total wheel feedforward torque (Nm), default 0.0.
             pitch_override: Optional raw pitch for telemetry (uses est.pitch_err_rad + theta_eq if None)
 
         Returns:
@@ -186,18 +191,21 @@ class LQRBalancer:
         # Determine pitch reference: theta_eq for balance, or commanded pitch_ref for locomotion
         pitch_ref = pitch_ref_rad if pitch_ref_rad is not None else self.cfg.theta_eq_rad
 
-        # Build LQR state vector from estimated state
-        # LQR state is [x, x_dot, pitch - pitch_ref, pitch_rate]
-        # Note: est.pitch_err_rad = pitch - theta_eq, so we need to adjust
+        # Build LQR state vector relative to moving reference [x_ref, x_dot_ref, pitch_ref, 0]
         pitch_err_from_ref = est.pitch_err_rad + self.cfg.theta_eq_rad - pitch_ref
 
         s = np.array(
-            [est.x_m, est.x_dot_mps, pitch_err_from_ref, est.pitch_rate_rps],
+            [
+                est.x_m - x_ref_m,
+                est.x_dot_mps - x_dot_ref_mps,
+                pitch_err_from_ref,
+                est.pitch_rate_rps,
+            ],
             dtype=float,
         )
 
-        # Compute wheel torque from LQR gain
-        tau_total = float(-np.dot(self.K, s))
+        # Compute wheel torque from feedforward + LQR feedback
+        tau_total = u_ff_nm + float(-np.dot(self.K, s))
         tau_w_raw = 0.5 * tau_total
         tau_w_cmd = float(np.clip(tau_w_raw, -self.cfg.wheel_torque_limit_nm, self.cfg.wheel_torque_limit_nm))
         wheel_sat = abs(tau_w_raw) > self.cfg.wheel_torque_limit_nm
