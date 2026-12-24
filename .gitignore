@@ -10,3 +10,7 @@ MUJOCO_LOG.TXT
 # Backup files
 *.backup
 *.phase*_backup
+
+# RL training artifacts
+rl/checkpoints/
+rl/logs/
