@@ -9,6 +9,7 @@ Architecture:
   (clipped to +-1.0 Nm) and validated Phase 4/6 leg PD+FF.
 """
 
+import dataclasses
 import sys
 from typing import Any
 import gymnasium as gym
@@ -374,42 +375,58 @@ class AutonomousNavEnv(gym.Env):
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         act = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
-        self._v_target = float(act[0]) * self.cfg.max_vel_cmd_mps
-        steer_tau = float(act[1]) * self.cfg.max_steer_tau_nm
+        # Map act[0] in [-1, 1] -> [min_vel_cmd_mps, max_vel_cmd_mps] (forward-biased for ray sensors)
+        v_mid = 0.5 * (self.cfg.max_vel_cmd_mps + self.cfg.min_vel_cmd_mps)
+        v_half = 0.5 * (self.cfg.max_vel_cmd_mps - self.cfg.min_vel_cmd_mps)
+        self._v_target = float(v_mid + v_half * float(act[0]))
+        omega_z_cmd = float(act[1]) * self.cfg.max_yaw_rate_rps
 
         finite = True
         collided = False
         fell = False
+        steer_tau = 0.0
 
-        for _ in range(self.cfg.high_level_skip):
-            self._ramp_v_cmd()
-            loco_obs = self.loco_obs_extractor.build_locomotion(self._last_est, self.data, self._v_cmd)
-            low_act, _ = self.low_level_policy.predict(loco_obs, deterministic=True)
-            tau_r = float(np.clip(low_act[0] * self.cfg.wheel_torque_limit_nm - steer_tau, -1.0, 1.0))
-            tau_l = float(np.clip(low_act[1] * self.cfg.wheel_torque_limit_nm + steer_tau, -1.0, 1.0))
+        policy = self.low_level_policy.policy
+        with torch.no_grad():
+            for _ in range(self.cfg.high_level_skip):
+                self._ramp_v_cmd()
+                # Keep Phase 9 low-level velocity tracking translation-invariant over long courses
+                est_loco = dataclasses.replace(self._last_est, x_m=0.0)
+                loco_obs = self.loco_obs_extractor.build_locomotion(est_loco, self.data, self._v_cmd)
+                obs_t = torch.from_numpy(loco_obs).unsqueeze(0)
+                latent = policy.mlp_extractor.forward_actor(obs_t)
+                low_act = torch.clamp(policy.action_net(latent), -1.0, 1.0).squeeze(0).numpy()
 
-            for _ in range(self.cfg.frame_skip):
-                self._refresh_sensors()
-                self._last_est = self.estimator.update(self.data)
-                self._apply_leg_pd()
-                self.data.ctrl[self.wr_act_id] = tau_r
-                self.data.ctrl[self.wl_act_id] = tau_l
-                mujoco.mj_step(self.model, self.data)
-                if not (np.all(np.isfinite(self.data.qpos)) and np.all(np.isfinite(self.data.qvel))):
-                    finite = False
+                # Sensor-based yaw-rate tracking using imu_gyro Z-axis
+                gyro_z = self.loco_obs_extractor.get_yaw_rate(self.data)
+                steer_tau = float(
+                    np.clip(self.cfg.yaw_rate_kp * (omega_z_cmd - gyro_z), -self.cfg.max_steer_tau_nm, self.cfg.max_steer_tau_nm)
+                )
+                tau_r = float(np.clip(low_act[0] * self.cfg.wheel_torque_limit_nm - steer_tau, -1.0, 1.0))
+                tau_l = float(np.clip(low_act[1] * self.cfg.wheel_torque_limit_nm + steer_tau, -1.0, 1.0))
+
+                for _ in range(self.cfg.frame_skip):
+                    self._refresh_sensors()
+                    self._last_est = self.estimator.update(self.data)
+                    self._apply_leg_pd()
+                    self.data.ctrl[self.wr_act_id] = tau_r
+                    self.data.ctrl[self.wl_act_id] = tau_l
+                    mujoco.mj_step(self.model, self.data)
+                    if not (np.all(np.isfinite(self.data.qpos)) and np.all(np.isfinite(self.data.qvel))):
+                        finite = False
+                        break
+                    if self._check_collision():
+                        collided = True
+                        break
+
+                if not finite or collided:
                     break
-                if self._check_collision():
-                    collided = True
+
+                pitch_err = self._true_pitch_rad() - self.cfg.theta_eq_rad
+                base_z = float(self.data.qpos[self.free_qpos_adr + 2])
+                if abs(pitch_err) > np.deg2rad(self.cfg.max_pitch_err_deg) or base_z < self.cfg.min_base_z_m:
+                    fell = True
                     break
-
-            if not finite or collided:
-                break
-
-            pitch_err = self._true_pitch_rad() - self.cfg.theta_eq_rad
-            base_z = float(self.data.qpos[self.free_qpos_adr + 2])
-            if abs(pitch_err) > np.deg2rad(self.cfg.max_pitch_err_deg) or base_z < self.cfg.min_base_z_m:
-                fell = True
-                break
 
         self._refresh_sensors()
         self._last_est = self.estimator.update(self.data)

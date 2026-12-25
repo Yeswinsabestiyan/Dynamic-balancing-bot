@@ -22,7 +22,7 @@ def run_eval_episodes(
     seed_base: int = 1000,
     start_xy: list[float] | None = None,
 ) -> dict:
-    cfg = NavRLConfig(layout_mode=layout, episode_duration_s=25.0)
+    cfg = NavRLConfig(layout_mode=layout, episode_duration_s=20.0)
     env = AutonomousNavEnv(config=cfg)
 
     successes, collisions, falls, times = [], [], [], []

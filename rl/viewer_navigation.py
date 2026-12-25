@@ -23,7 +23,7 @@ def run_live_viewer(
     layouts: tuple[str, ...] = ("single", "multi", "narrow"),
     realtime: bool = True,
 ) -> None:
-    cfg = NavRLConfig(episode_duration_s=25.0)
+    cfg = NavRLConfig(episode_duration_s=20.0)
     env = AutonomousNavEnv(config=cfg)
     policy = PPO.load(str(model_path), device="cpu")
 

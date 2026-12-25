@@ -145,12 +145,12 @@ class LocomotionPPOConfig(PPOConfig):
 class NavRewardConfig:
     """Reward weights for Phase 10 high-level PPO obstacle-avoidance navigation."""
 
-    goal_bonus: float = 50.0
-    w_progress: float = 18.0
+    goal_bonus: float = 60.0
+    w_progress: float = 20.0
     w_clearance: float = 0.60
-    clearance_thresh_m: float = 0.50
-    w_smooth: float = 0.05
-    w_time: float = 0.02
+    clearance_thresh_m: float = 0.45
+    w_smooth: float = 0.04
+    w_time: float = 0.03
     w_stuck: float = 0.15
     collision_penalty: float = -25.0
     fall_penalty: float = -30.0
@@ -164,13 +164,16 @@ class NavRLConfig(RLConfig):
     low_level_model_path: Path = RL_ROOT / "policies" / "locomotion" / "best_model" / "best_model.zip"
     frame_skip: int = 10            # Low-level Phase 9 runs at 100 Hz
     high_level_skip: int = 10       # High-level nav runs at 10 Hz (0.10 s/step)
-    episode_duration_s: float = 25.0
+    episode_duration_s: float = 20.0
     init_pitch_range_deg: float = 2.0
 
     max_vel_cmd_mps: float = 0.30
+    min_vel_cmd_mps: float = -0.05
     max_accel_mps2: float = 0.30
     max_decel_mps2: float = 0.40
-    max_steer_tau_nm: float = 0.22
+    max_yaw_rate_rps: float = 1.20
+    yaw_rate_kp: float = 0.10
+    max_steer_tau_nm: float = 0.15
 
     ray_angles_deg: tuple[float, ...] = (-90.0, -60.0, -30.0, -15.0, 0.0, 15.0, 30.0, 60.0, 90.0)
     ray_max_range_m: float = 3.0
@@ -189,9 +192,9 @@ class NavPPOConfig(PPOConfig):
     batch_size: int = 128
     n_epochs: int = 10
     learning_rate: float = 3e-4
-    ent_coef: float = 0.005
+    ent_coef: float = 0.01
     log_std_init: float = -0.5
     stage1_steps: int = 20_000
-    stage2_steps: int = 50_000
+    stage2_steps: int = 60_000
     checkpoint_freq: int = 10_000
     eval_freq: int = 5_000
