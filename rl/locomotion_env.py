@@ -1,5 +1,6 @@
 """Gymnasium environment for Phase 9 wheel-only PPO locomotion."""
 
+import dataclasses
 import sys
 from typing import Any
 import gymnasium as gym
@@ -93,6 +94,8 @@ class DynamicLocomotionEnv(gym.Env):
         self._last_est: EstimatedState | None = None
         self._v_target = 0.0
         self._v_cmd = 0.0
+        self._q_hip_ref = 0.0
+        self._q_knee_ref = 0.0
         self._command_schedule: list[tuple[float, float]] | None = None
         self._schedule_idx = 0
         self._vel_buf_r = np.zeros(6, dtype=float)
@@ -118,10 +121,11 @@ class DynamicLocomotionEnv(gym.Env):
         mujoco.mj_sensorVel(self.model, self.data)
 
     def _apply_leg_pd(self) -> None:
-        for aid, q_sadr, v_sadr, ff_nm in self.leg_sensor_channels:
+        targets = (self._q_hip_ref, self._q_knee_ref, self._q_hip_ref, self._q_knee_ref)
+        for idx, (aid, q_sadr, v_sadr, ff_nm) in enumerate(self.leg_sensor_channels):
             q_leg = float(self.data.sensordata[q_sadr])
             v_leg = float(self.data.sensordata[v_sadr])
-            tau_l = -self.cfg.leg_kp * q_leg - self.cfg.leg_kd * v_leg + ff_nm
+            tau_l = -self.cfg.leg_kp * (q_leg - targets[idx]) - self.cfg.leg_kd * v_leg + ff_nm
             self.data.ctrl[aid] = float(
                 np.clip(tau_l, -self.cfg.leg_torque_limit_nm, self.cfg.leg_torque_limit_nm)
             )
@@ -205,12 +209,29 @@ class DynamicLocomotionEnv(gym.Env):
         else:
             self._v_target = self._sample_target_velocity()
 
+        if self.cfg.crouch_q_range > 0.0:
+            self._q_hip_ref = float(self.np_random.uniform(0.0, self.cfg.crouch_q_range))
+            self._q_knee_ref = -2.0 * self._q_hip_ref
+        else:
+            self._q_hip_ref = 0.0
+            self._q_knee_ref = 0.0
+
         mujoco.mj_resetData(self.model, self.data)
-        th0 = self.cfg.theta_eq_rad + np.deg2rad(init_err_deg)
-        self.data.qpos[self.free_qpos_adr] = self.cfg.base_to_wheel_z_m * np.sin(th0)
-        self.data.qpos[self.free_qpos_adr + 2] = (
-            self.cfg.wheel_radius_m + self.cfg.base_to_wheel_z_m * np.cos(th0)
-        )
+        if self._q_hip_ref != 0.0:
+            for jname, qval in (
+                ("hip_R", self._q_hip_ref), ("hip_L", self._q_hip_ref),
+                ("knee_R", self._q_knee_ref), ("knee_L", self._q_knee_ref),
+            ):
+                jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, jname)
+                self.data.qpos[self.model.jnt_qposadr[jid]] = qval
+        # Compute exact equilibrium pitch and wheel-to-base height for current leg posture
+        from rl.leg_env import compute_dynamic_theta_eq, compute_kinematic_height
+        th_eq = compute_dynamic_theta_eq(self._q_hip_ref, self._q_knee_ref, self._q_hip_ref, self._q_knee_ref)
+        h_stand = compute_kinematic_height(self._q_hip_ref, self._q_knee_ref, self._q_hip_ref, self._q_knee_ref, 0.0)
+        dz_wb = h_stand - self.cfg.wheel_radius_m
+        th0 = th_eq + np.deg2rad(init_err_deg)
+        self.data.qpos[self.free_qpos_adr] = dz_wb * np.sin(th0)
+        self.data.qpos[self.free_qpos_adr + 2] = self.cfg.wheel_radius_m + dz_wb * np.cos(th0)
         self.data.qpos[self.free_qpos_adr + 3 : self.free_qpos_adr + 7] = [
             np.cos(th0 / 2.0),
             0.0,
@@ -241,6 +262,9 @@ class DynamicLocomotionEnv(gym.Env):
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         self._update_velocity_command()
+        if self.cfg.crouch_q_range > 0.0 and self._step_count > 0 and self._step_count % self._cmd_change_steps == 0:
+            self._q_hip_ref = float(self.np_random.uniform(0.0, self.cfg.crouch_q_range))
+            self._q_knee_ref = -2.0 * self._q_hip_ref
 
         act = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         tau_r = float(act[0]) * self.cfg.wheel_torque_limit_nm
@@ -262,6 +286,17 @@ class DynamicLocomotionEnv(gym.Env):
         self._last_est = self.estimator.update(self.data)
         self._step_count += 1
 
+        if self.cfg.crouch_q_range > 0.0:
+            from rl.leg_env import compute_dynamic_theta_eq
+            s = self.obs_extractor.sensor_adrs
+            th_eq = compute_dynamic_theta_eq(
+                float(self.data.sensordata[s[0]]), float(self.data.sensordata[s[4]]),
+                float(self.data.sensordata[s[2]]), float(self.data.sensordata[s[6]]),
+            )
+            est_for_obs = dataclasses.replace(self._last_est, pitch_err_rad=self._last_est.pitch_rad - th_eq)
+        else:
+            est_for_obs = self._last_est
+
         gt = self._ground_truth_info()
         pitch_exceeded = abs(gt["gt_pitch_err_rad"]) > np.deg2rad(self.cfg.max_pitch_err_deg)
         collapsed = gt["gt_base_z_m"] < self.cfg.min_base_z_m
@@ -272,14 +307,14 @@ class DynamicLocomotionEnv(gym.Env):
 
         yaw_rate = self.obs_extractor.get_yaw_rate(self.data)
         reward, reward_terms = compute_locomotion_reward(
-            self._last_est, self._v_cmd, yaw_rate, act, self._prev_action, fell, self.cfg.loco_reward
+            est_for_obs, self._v_cmd, yaw_rate, act, self._prev_action, fell, self.cfg.loco_reward
         )
         self._prev_action = act.copy()
 
         obs = (
             np.zeros(self.observation_space.shape, dtype=np.float32)
             if not finite
-            else self.obs_extractor.build_locomotion(self._last_est, self.data, self._v_cmd)
+            else self.obs_extractor.build_locomotion(est_for_obs, self.data, self._v_cmd)
         )
 
         info = {

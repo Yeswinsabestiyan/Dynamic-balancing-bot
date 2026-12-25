@@ -16,3 +16,5 @@ rl/checkpoints/
 rl/logs/
 rl/policies/locomotion/stages/
 rl/policies/navigation/stages/
+rl/policies/leg_control/stages/
+rl/policies/leg_control_v2/stages/

@@ -98,6 +98,11 @@
       <geom name="goal_marker" type="cylinder" size="0.22 0.008" rgba="0.1 0.85 0.25 0.7" contype="0" conaffinity="0" group="1" />
     </body>
 
+    <!-- Overhead low-clearance bar for Phase 11 crouch-under traversal (parked by default) -->
+    <body name="low_bar_body" mocap="true" pos="15 15 -2">
+      <geom name="low_bar" type="box" size="0.12 0.80 0.06" rgba="0.95 0.65 0.1 1" contype="1" conaffinity="1" group="0" />
+    </body>
+
     <!-- base_link raised so wheel centers at z=0.035 (wheel radius) -->
     <!-- wheel_R/L center at z=-0.148206 when base at z=0, so base spawns at z=0.148206+0.035=0.183206 -->
     <body name="base_link" pos="0 0 0.183206">

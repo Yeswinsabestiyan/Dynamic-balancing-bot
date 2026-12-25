@@ -119,6 +119,7 @@ class LocomotionRLConfig(RLConfig):
     command_mode: str = "random_steps"
     cmd_change_interval_s: float = 2.5
     zero_cmd_prob: float = 0.25
+    crouch_q_range: float = 0.0         # >0 samples hip in [0, range], knee=-2*hip for Phase 11.1
 
     loco_reward: LocomotionRewardConfig = field(default_factory=LocomotionRewardConfig)
 
@@ -198,3 +199,69 @@ class NavPPOConfig(PPOConfig):
     stage2_steps: int = 60_000
     checkpoint_freq: int = 10_000
     eval_freq: int = 5_000
+
+
+@dataclass(frozen=True)
+class LegRewardConfig:
+    """Reward weights for Phase 11 learned 4-DOF leg height & posture control."""
+
+    alive_bonus: float = 0.2
+    w_upright: float = 0.8
+    w_height_coarse: float = 2.0
+    w_height_fine: float = 1.5
+    w_height_l1: float = 25.0
+    w_leg_sym: float = 0.50
+    w_wheel_align: float = 1.20
+    w_vel_track: float = 2.0
+    w_torque: float = 0.04
+    w_smooth: float = 0.10
+    w_joint_vel: float = 0.05
+    bar_clear_bonus: float = 30.0
+    fall_penalty: float = -25.0
+
+    pitch_scale_rad: float = 0.20
+    height_coarse_scale_m: float = 0.020
+    height_fine_scale_m: float = 0.006
+
+
+@dataclass(frozen=True)
+class LegRLConfig(RLConfig):
+    """Environment configuration for Phase 11 learned leg control."""
+
+    model_path: Path = DESC_ROOT / "mjcf" / "obstacle_course.xml"
+    low_level_wheel_model_path: Path = RL_ROOT / "policies" / "locomotion_v2" / "best_model" / "best_model.zip"
+    frame_skip: int = 10                # 100 Hz control for both legs and wheels
+    episode_duration_s: float = 10.0    # 1000 steps per episode
+    init_pitch_range_deg: float = 2.5
+
+    max_learned_leg_tau_nm: float = 0.75 # Smooth learned torque within +-5 Nm limits
+    stand_height_m: float = 0.1832
+    crouch_height_m: float = 0.135
+    min_target_height_m: float = 0.130
+    max_target_height_m: float = 0.185
+
+    # Task mode: "height", "disturbance", "low_bar"
+    task_mode: str = "height"
+    height_change_interval_s: float = 2.5
+    forward_vel_mps: float = 0.0
+    max_accel_mps2: float = 0.30
+    push_prob: float = 0.0
+
+    leg_reward: LegRewardConfig = field(default_factory=LegRewardConfig)
+
+
+@dataclass(frozen=True)
+class LegPPOConfig(PPOConfig):
+    """PPO hyperparameters for Phase 11 learned leg control."""
+
+    n_steps: int = 1024
+    batch_size: int = 256
+    n_epochs: int = 10
+    learning_rate: float = 3e-4
+    ent_coef: float = 0.003
+    log_std_init: float = -1.2
+    stage1_steps: int = 100_000
+    stage2_steps: int = 120_000
+    stage3_steps: int = 120_000
+    checkpoint_freq: int = 40_000
+    eval_freq: int = 20_000

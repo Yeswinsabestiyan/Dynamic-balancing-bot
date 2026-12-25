@@ -171,19 +171,71 @@ def train_curriculum(
     return final_path
 
 
+def finetune_crouch(timesteps: int = 150_000, n_envs: int = 8, seed: int = 42) -> Path:
+    """Fine-tune Phase 9 wheel policy across crouched leg postures -> policies/locomotion_v2."""
+    ppo_cfg = LocomotionPPOConfig()
+    base_model = RL_ROOT / "policies" / "locomotion" / "best_model" / "best_model.zip"
+    out_dir = RL_ROOT / "policies" / "locomotion_v2"
+    best_dir = out_dir / "best_model"
+    logs_dir = RL_ROOT / "logs" / "locomotion_v2"
+    for d in (out_dir, best_dir, logs_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    cfg = LocomotionRLConfig(
+        init_pitch_range_deg=4.0,
+        max_vel_cmd_mps=0.30,
+        command_mode="random_steps",
+        cmd_change_interval_s=2.5,
+        zero_cmd_prob=0.25,
+        crouch_q_range=0.38,
+    )
+    vec_env = SubprocVecEnv([make_loco_env(i, seed, cfg) for i in range(n_envs)])
+    eval_env = DummyVecEnv([make_loco_env(999, seed, cfg)])
+
+    model = PPO.load(str(base_model), env=vec_env, device="cpu")
+    model.learning_rate = 1.5e-4
+    callbacks = CallbackList(
+        [
+            EvalCallback(
+                eval_env,
+                best_model_save_path=str(best_dir),
+                log_path=str(logs_dir),
+                eval_freq=max(1, 20_000 // n_envs),
+                n_eval_episodes=5,
+                deterministic=True,
+                verbose=1,
+            ),
+            BalanceMetricsCallback(),
+        ]
+    )
+    t0 = time.time()
+    model.learn(total_timesteps=timesteps, callback=callbacks, reset_num_timesteps=False, tb_log_name="PPO_loco_v2")
+    final_path = out_dir / "ppo_locomotion_v2_final.zip"
+    model.save(str(final_path))
+    print(f"Crouch fine-tuning completed in {time.time() - t0:.1f}s. Saved: {final_path}")
+    vec_env.close()
+    eval_env.close()
+    return final_path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n-envs", type=int, default=None, help="Number of parallel environments")
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
     parser.add_argument("--scale", type=float, default=1.0, help="Scale factor for curriculum step counts")
     parser.add_argument("--dummy-vec", action="store_true", help="Use DummyVecEnv instead of SubprocVecEnv")
+    parser.add_argument("--crouch-finetune", action="store_true", help="Fine-tune Phase 9 across crouch postures")
+    parser.add_argument("--timesteps", type=int, default=150_000, help="Timesteps for crouch fine-tuning")
     args = parser.parse_args()
-    train_curriculum(
-        n_envs=args.n_envs,
-        seed=args.seed,
-        scale=args.scale,
-        use_subproc=not args.dummy_vec,
-    )
+    if args.crouch_finetune:
+        finetune_crouch(timesteps=args.timesteps, n_envs=args.n_envs or 8, seed=args.seed or 42)
+    else:
+        train_curriculum(
+            n_envs=args.n_envs,
+            seed=args.seed,
+            scale=args.scale,
+            use_subproc=not args.dummy_vec,
+        )
 
 
 if __name__ == "__main__":
